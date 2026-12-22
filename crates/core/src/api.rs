@@ -1,0 +1,79 @@
+//! 画面からの唯一の入口。命令の名前と JSON を受け取り、JSON を返す。
+use crate::model::{Contours, Params, Part, Project, Res, UserError, Wrap};
+use crate::{drawing, outline, samples, shapes, wrap};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+fn arg<T: DeserializeOwned>(v: Value) -> Res<T> {
+    serde_json::from_value(v).map_err(|e| UserError::new(format!("データの形が正しくありません（{e}）")))
+}
+fn ret(v: impl Serialize) -> Res<Value> {
+    serde_json::to_value(v).map_err(|e| UserError::new(e.to_string()))
+}
+
+#[derive(Deserialize)]
+struct MeshArg {
+    kind: String,
+    #[serde(default)]
+    params: Params,
+    #[serde(default)]
+    contours: Contours,
+}
+#[derive(Deserialize)]
+struct WrapArg {
+    parts: Vec<Part>,
+    wrap: Wrap,
+}
+#[derive(Deserialize)]
+struct DrawingArg {
+    project: Project,
+    options: drawing::Options,
+}
+
+fn catalog() -> Res<Value> {
+    let kinds: Vec<Value> = shapes::all()
+        .iter()
+        .map(|s| json!({ "kind": s.kind(), "label": s.label(), "icon": s.icon(), "params": s.params() }))
+        .collect();
+    Ok(json!({ "kinds": kinds, "presets": shapes::presets(), "samples": samples::list() }))
+}
+
+pub fn dispatch(cmd: &str, payload: Value) -> Res<Value> {
+    match cmd {
+        "catalog" => catalog(),
+        "mesh" => {
+            let a: MeshArg = arg(payload)?;
+            let (s, p) = shapes::resolve(&a.kind, &a.params, &a.contours)?;
+            Ok(json!({ "mesh": ret(s.mesh(&p, &a.contours).to_out())?, "sizeText": s.size_text(&p) }))
+        }
+        "wrap" => {
+            let a: WrapArg = arg(payload)?;
+            let r = wrap::wrap(&a.parts, &a.wrap)?;
+            Ok(json!({ "info": r.info, "mesh": ret(r.mesh.to_out())? }))
+        }
+        "drawing" => {
+            let a: DrawingArg = arg(payload)?;
+            ret(drawing::make(&a.project, &a.options)?)
+        }
+        "check_outline" => {
+            outline::check(&arg(payload)?)?;
+            Ok(Value::Null)
+        }
+        "sample" => {
+            let id: String = arg(payload)?;
+            ret(samples::build(&id).ok_or_else(|| UserError::new("そのサンプルはありません"))?)
+        }
+        "validate" => {
+            let p: Project = arg(payload)?;
+            if p.version > crate::model::FILE_VERSION {
+                return Err(UserError::new("新しい版のつみき3Dで保存されたファイルです。アプリを更新してください"));
+            }
+            for part in &p.parts {
+                shapes::part_mesh(part)?;
+            }
+            ret(p)
+        }
+        _ => Err(UserError::new(format!("知らない命令です：{cmd}"))),
+    }
+}

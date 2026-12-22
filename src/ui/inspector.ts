@@ -1,0 +1,112 @@
+/** 選んだ部品の設定。部品を選んだときだけ右に出る。 */
+import type { Context } from '../app/context';
+import type { UserError } from '../core/backend';
+import { boundsOf, place } from '../core/geometry';
+import type { Part } from '../core/types';
+import { overhang } from '../ops/parts';
+import { button, h, icon, mm } from './dom';
+import { colorPicker, NumberField, section, TextField } from './fields';
+import { menuButton } from './menu';
+
+export function inspector(c: Context, host: HTMLElement): void {
+  let key = '';
+  let update: () => void = () => {};
+
+  const common = (...before: { icon: string; label: string; run: () => void }[]): HTMLElement => menuButton('ほかの操作', [
+    ...before,
+    { icon: 'fa-eye-slash', label: '隠す（一覧から戻せます）', run: () => [...c.store.selection].forEach((id) => c.actions.setHidden(id, true)) },
+    { icon: 'fa-trash-can', label: '削除（Delete）', run: () => c.actions.remove() },
+  ]);
+  const head = (title: HTMLElement, ...menu: { icon: string; label: string; run: () => void }[]): HTMLElement => h('header', { class: 'panel-head' }, title,
+    h('button', { type: 'button', class: 'icon-btn', title: '複製（Ctrl+D）', 'aria-label': '複製', onclick: () => c.actions.duplicate() }, icon('fa-copy')), common(...menu),
+    h('button', { type: 'button', class: 'icon-btn', title: '閉じる（Esc）', 'aria-label': '閉じる', onclick: () => c.store.select([]) }, icon('fa-xmark')));
+
+  const relations = (single: boolean): HTMLElement => h('div', { class: 'actions' },
+    button('上に載せる', 'fa-arrow-up-from-bracket', () => void c.actions.stackOn(), 'tile'),
+    button('下に入れる', 'fa-download', () => void c.actions.slideUnder(), 'tile'),
+    button('中心そろえ', 'fa-crosshairs', () => void c.actions.center(), 'tile'),
+    button('床に下ろす', 'fa-arrow-down', () => c.actions.toFloor(), 'tile'),
+    ...(single ? [
+      button('横に回す', 'fa-rotate', () => void c.actions.turn('y', 90), 'tile', '上から見て 90° 回す（R）'),
+      button('手前に倒す', 'fa-arrow-turn-down', () => void c.actions.turn('x', 90), 'tile', '90° 手前に倒す'),
+      button('横に倒す', 'fa-share', () => void c.actions.turn('z', -90), 'tile', '90° 右に倒す'),
+    ] : []));
+
+  const single = (p: Part): void => {
+    const kind = c.catalog.kinds.find((k) => k.kind === p.kind);
+    const name = new TextField('', (v) => c.actions.patch(p.id, { name: v || kind?.label || '部品' }, `name:${p.id}`));
+    const onError = (e: UserError | null): void => {
+      params.forEach((f, k) => f.error(e?.key === k ? e.message : null));
+      if (e && (!e.key || !params.has(e.key))) c.actions.fail(e);
+    };
+    const params = new Map((kind?.params ?? []).map((d) => [d.key, new NumberField({ ...d, onInput: (v) => c.actions.setParam(p.id, d.key, v, onError) })]));
+    const at = (k: 0 | 1 | 2, label: string, hint: string): NumberField => new NumberField({
+      key: `pos${k}`, label, unit: 'mm', hint, onInput: (v) => {
+        const q = c.store.project.parts.find((x) => x.id === p.id);
+        if (!q) return;
+        const d: [number, number, number] = [0, 0, 0];
+        d[k] = v - read(q)[k];
+        c.actions.nudge(d, `pos${k}:${p.id}`);
+      },
+    });
+    const read = (q: Part): [number, number, number] => {
+      const b = place(q);
+      return [(b.min[0] + b.max[0]) / 2, b.min[1], (b.min[2] + b.max[2]) / 2];
+    };
+    const pos = [at(1, '床からの高さ', '底の高さ'), at(0, '左右', '右が ＋'), at(2, '前後', '手前が ＋')];
+    const color = colorPicker((v) => c.actions.patch(p.id, { color: v }));
+    const turn = new NumberField({ key: 'angle', label: '横に回す角度', unit: '°', min: -360, max: 360, step: 15, hint: '「回す」を押すたびに回る', onInput: (v) => { angle = v; } });
+    let angle = 15;
+    turn.set(angle);
+    const note = h('div');
+    host.replaceChildren(head(name.el), h('div', { class: 'panel-body', 'data-form': '' }, note,
+      params.size ? section('size', '大きさ', true, h('div', { class: 'grid2' }, ...[...params.values()].map((f) => f.el))) : null,
+      section('relation', '置き方', true, relations(true)),
+      section('position', '細かい位置・角度', false, h('div', { class: 'grid2' }, ...pos.map((f) => f.el), turn.el), button('この角度で回す', 'fa-rotate', () => void c.actions.turn('y', angle), 'btn small')),
+      section('color', '色', false, color.el)));
+    update = () => {
+      const q = c.store.project.parts.find((x) => x.id === p.id);
+      if (!q) return;
+      name.set(q.name);
+      params.forEach((f, k) => f.set(q.params[k]));
+      const r = read(q);
+      pos[0].set(r[1]); pos[1].set(r[0]); pos[2].set(r[2]);
+      color.set(q.color);
+      const o = overhang(c.store.project, q);
+      note.replaceChildren(...(o ? [h('div', { class: 'note warn' }, icon('fa-triangle-exclamation'),
+        h('span', {}, `注意：「${o.base}」から最大 ${mm(Math.max(o.x, o.z))} mm はみ出しています`))] : []));
+    };
+  };
+
+  const multi = (): void => {
+    const parts = c.store.selected;
+    const grouped = !!parts[0].group && parts.every((q) => q.group === parts[0].group);
+    const size = h('p', { class: 'tip' });
+    host.replaceChildren(head(h('h2', {}, `${parts.length} 個を選択中`)), h('div', { class: 'panel-body' }, size,
+      section('group', 'まとめる', true, grouped
+        ? button('ばらす', 'fa-object-ungroup', () => c.actions.ungroup(), 'btn wide')
+        : button('まとめて動くようにする', 'fa-object-group', () => c.actions.group(), 'btn wide')),
+      section('relation', '置き方', true, relations(false))));
+    update = () => {
+      const b = boundsOf(c.store.selected);
+      if (b) size.textContent = `全体の大きさ：幅 ${mm(b.max[0] - b.min[0])} × 奥行 ${mm(b.max[2] - b.min[2])} × 高さ ${mm(b.max[1] - b.min[1])} mm`;
+    };
+  };
+
+  const refresh = (): void => {
+    const parts = c.store.mode === 'model' ? c.store.selected : [];
+    const next = parts.map((p) => p.id + (parts.length > 1 ? p.group : '')).join();
+    if (next !== key) {
+      key = next;
+      c.actions.dropPending();
+      host.hidden = !parts.length;
+      update = () => {};
+      if (parts.length === 1) single(parts[0]);
+      else if (parts.length > 1) multi();
+      else host.replaceChildren();
+    }
+    update();
+  };
+  for (const t of ['project', 'selection', 'mode'] as const) c.store.on(t, refresh);
+  refresh();
+}
