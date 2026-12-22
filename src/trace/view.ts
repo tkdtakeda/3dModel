@@ -250,7 +250,7 @@ export class TraceView {
       const part: Part = {
         id: newId(), name: this.name || uniqueName(this.c.store.project, plate ? 'なぞった部品' : '丸い部品'), kind: this.form,
         params: plate ? { thickness: this.thickness } : {}, contours, pos: [0, 0, 0], rot: plate ? FACING[this.facing] : FACING.front,
-        color: '#8fb3d1', restsOn: null, group: null, hidden: false, sample: false,
+        color: '#8fb3d1', restsOn: null, group: null, hidden: false, sample: false, material: null,
       };
       await ensureShapes([part]);
       this.c.actions.addTraced(part);

@@ -32,12 +32,12 @@ const tests = {
     await a.cta().click();
     await page.waitForSelector('.sheet text');
     const texts = await page.locator('.sheet text').allTextContents();
-    for (const t of ['800', '外径 φ1000', '第三角法', 'コイルの包紙']) assert.ok(texts.includes(t), `${t}: ${texts}`);
+    for (const t of ['800', '外径 φ1000', '第三角法', 'コイルの包紙（外まわり）', '6386×800', '使用資材（1 梱包分）']) assert.ok(texts.includes(t), `${t}: ${texts}`);
     await a.cta().click();
     while (!a.log.exported.length) await page.waitForTimeout(50);
     const f = a.log.exported[0];
     assert.deepEqual([f.format, f.px, f.paper], ['pdf', [3508, 2480], [297, 210]]);
-    assert.equal(Buffer.from(f.data, 'base64').subarray(0, 2).toString('hex'), 'ffd8');
+    assert.equal(Buffer.from(f.data[0], 'base64').subarray(0, 2).toString('hex'), 'ffd8');
   },
   async '入力：全選択・Enter で次へ・矛盾の説明・元に戻す'(a) {
     const { page } = a;
@@ -191,7 +191,7 @@ const tests = {
     await page.click('.drawer .row-main:has-text("直方体")');
     await page.keyboard.press('Control+d');
     s = await a.state();
-    assert.deepEqual(s.parts.map((p) => p.name), ['直方体', '直方体 2']);
+    assert.deepEqual(s.parts.map((p) => p.name), ['直方体', '直方体'], '複製は同じ名前（部品表で 1 行にまとまる）');
     await page.locator('.drawer .row-main').first().click({ modifiers: ['Shift'] });
     await page.click('button:has-text("まとめて動く")');
     s = await a.state();
@@ -229,8 +229,11 @@ const tests = {
     near(packs()[5].pos[1], 144 + 5 * 20.4 + 5, 1e-6);
     await a.field('per', 10); await a.settle();
     // 分け直す。続けて入れても、選択と入力が途切れない
-    await a.field('total', 60); await a.field('per', 20); await a.settle();
-    s = await a.state();
+    await a.field('total', 60); await a.field('per', 20);
+    // 打つ途中の「2 枚ごと」（30 包み）を計算中のことがあるので、値が落ち着くまで待つ
+    const from = Date.now();
+    do { s = await a.state(); } while (packs().length !== 3 && Date.now() - from < 8000);
+    if (process.env.TIMES) console.log(`  分け直し ${Date.now() - from} ms`);
     assert.deepEqual(packs().map((p) => p.params.count), [20, 20, 20]);
     assert.equal(s.wraps.length, 3);
     await page.keyboard.press('Escape'); await page.keyboard.press('Escape');
@@ -299,18 +302,112 @@ const tests = {
     await page.click('.toggle label:has-text("立体図で中身を見せる")');
     await page.waitForSelector('.sheet text:has-text("中身を見せた姿")', { state: 'detached' });
   },
+  async '使用資材：数える→まとめて直す→登録→図に描かない資材→Excel・コピー'(a) {
+    const { page } = a;
+    const text = (key) => page.locator(`.drawer .field:has(label:text-is("${key}")) input:visible, .inspector .field:has(label:text-is("${key}")) input:visible`).first();
+    const put = async (key, v) => { await text(key).click(); await text(key).fill(v); await page.keyboard.press('Enter'); };
+    await a.preset('pallet'); await page.keyboard.press('Escape');
+    await a.preset('plank');
+    for (let i = 0; i < 2; i++) { await page.keyboard.press('Control+d'); await a.settle(); }
+    let s = await a.state();
+    const planks = () => s.parts.filter((p) => p.name.startsWith('松板'));
+    assert.deepEqual(planks().map((p) => p.name), ['松板', '松板', '松板'], '番号を付けない');
+    assert.match(await page.innerText('.inspector'), /同じ資材が 3 つ/);
+    await put('品番・資材コード', '00123');
+    s = await a.state();
+    assert.ok(planks().every((p) => p.material.code === '00123'), '品番はまとめて変わる');
+    await page.locator('.inspector .panel-head input').fill('松板 小');
+    await page.keyboard.press('Enter');
+    s = await a.state();
+    assert.equal(planks().filter((p) => p.name === '松板 小').length, 3);
+    await page.click('button:has-text("部品棚に登録する")');
+    await page.waitForSelector('[data-library="松板 小"]');
+    assert.deepEqual([a.log.library[0].code, a.log.library[0].shape.kind], ['00123', 'box']);
+    await page.keyboard.press('Escape'); await page.keyboard.press('Escape');
+    await page.click('[data-library="松板 小"]'); await a.settle();
+    await page.keyboard.press('Escape'); await page.keyboard.press('Escape');
+    // 一覧
+    await a.panel('materials');
+    await page.waitForSelector('.material:has-text("松板 小")');
+    assert.match(await page.innerText('.material:has-text("松板 小")'), /4\s*枚/);
+    await a.field('quantity', 5);
+    await page.waitForSelector('.material:has-text("計 20")');
+    await page.click('.drawer summary:has-text("図に描かない資材")');
+    await put('名前', '乾燥剤'); await a.field('extra-count', 2);
+    await page.click('button:has-text("一覧に足す")');
+    await page.waitForSelector('.material:has-text("乾燥剤"):has-text("計 10")');
+    await page.click('[aria-label="乾燥剤を 1 増やす"]');
+    await page.waitForSelector('.material:has-text("乾燥剤"):has-text("計 15")');
+    await page.waitForFunction(() => document.querySelectorAll('.toast').length < 2);
+    assert.deepEqual(a.log.library.map((i) => [i.name, !!i.shape]), [['松板 小', true], ['乾燥剤', false]]);
+    // 行を押すと 3D で選ばれる
+    await page.click('.material:has-text("松板 小") .row-main');
+    assert.match(await page.innerText('.inspector'), /4 個を選択中/);
+    // コピー
+    await page.evaluate(() => { document.execCommand = () => { const d = new DataTransfer(); dispatchEvent(new ClipboardEvent('copy', { clipboardData: d, bubbles: true })); window.copied = [d.getData('text/plain'), d.getData('text/html')]; return true; }; });
+    await page.click('button:has-text("表をコピー")');
+    const [plain, html] = await page.evaluate(() => window.copied);
+    assert.ok(plain.includes('松板 小\t00123\t1000×100×15\t4\t20\t枚'), plain);
+    assert.match(html, /mso-number-format[^>]*>00123</);
+    await page.click('button:has-text("Excel に保存")');
+    while (!a.log.exported.length) await page.waitForTimeout(50);
+    assert.equal(a.log.exported[0].format, 'xlsx');
+    assert.equal(Buffer.from(a.log.exported[0].data[0], 'base64').subarray(0, 2).toString(), 'PK');
+    // 登録を消しても、置いたものは残る
+    await a.panel('shelf');
+    await page.click('[aria-label="乾燥剤の登録を消す"]');
+    await page.waitForSelector('[data-library="乾燥剤"]', { state: 'detached' });
+    await page.click('.toast button:has-text("元に戻す")');
+    await page.waitForSelector('[data-library="乾燥剤"]');
+    assert.equal((await a.state()).extras[0].count, 3);
+  },
+  async '3D 画像と一覧：画像が入り、入りきらない資材は次のページへ'(a) {
+    const { page } = a;
+    await a.panel('samples'); await page.click('[data-sample=plates]'); await a.settle();
+    await page.click('.tabs button:has-text("図面")');
+    await page.waitForSelector('.sheet text:has-text("使用資材（5 梱包分）")');
+    await page.click('.segment button:has-text("3D 画像と一覧")');
+    await page.waitForSelector('.sheet image');
+    // 画像の中に色のある画素（木・紙）が十分にある
+    const colored = await page.evaluate(async () => {
+      const i = new Image(); i.src = document.querySelector('.sheet image').getAttribute('href'); await i.decode();
+      const c = document.createElement('canvas'); c.width = 200; c.height = 200; const g = c.getContext('2d'); g.drawImage(i, 0, 0, 200, 200);
+      const d = g.getImageData(0, 0, 200, 200).data; let n = 0;
+      for (let k = 0; k < d.length; k += 4) if (d[k] - d[k + 2] > 30) n++;
+      return n / 40000;
+    });
+    assert.ok(colored > 0.08, `色のある割合 ${colored}`);
+    const s = await a.state();
+    for (let i = 0; i < 40; i++) s.extras.push({ ...s.extras[0], id: `x${i}`, name: `資材${i}` });
+    a.log.toOpen = s;
+    await page.keyboard.press('Control+o');
+    await page.waitForSelector('.toast.ok:has-text("開きました")'); await a.settle();
+    await page.click('.tabs button:has-text("図面")');
+    await page.waitForSelector('.note.info:has-text("枚になります")');
+    await a.cta().click();
+    while (!a.log.exported.length) await page.waitForTimeout(50);
+    const f = a.log.exported[0];
+    assert.ok(f.data.length >= 3 && f.data.every((d) => Buffer.from(d, 'base64').subarray(0, 2).toString('hex') === 'ffd8'), `${f.data.length} 枚`);
+    await page.click('.tile:has-text("PNG")');
+    while (a.log.exported.length < 2) await page.waitForTimeout(50);
+    assert.equal(a.log.exported[1].px[1], Math.round((210 * f.data.length / 25.4) * 300));
+  },
   async '前の版のファイルを開ける'(a) {
     const { page } = a;
     await a.panel('samples'); await page.click('[data-sample=coil-pack]'); await a.settle();
     const old = await a.state();
-    for (const w of old.wraps) { delete w.set; delete w.reveal; }
+    for (const w of old.wraps) { delete w.set; delete w.reveal; delete w.material; }
+    old.version = 1; delete old.extras; delete old.quantity;
+    for (const p of old.parts) delete p.material;
     a.log.toOpen = old;
     await page.keyboard.press('Control+o');
     await page.waitForSelector('.toast.ok:has-text("開きました")');
     await a.panel('wrap');
     await page.waitForSelector('.result .sheet');
     await page.click('.segment.icons button:has-text("角を切る")');
-    assert.equal((await a.state()).wraps[0].reveal.mode, 'corner');
+    const s = await a.state();
+    assert.equal(s.wraps[0].reveal.mode, 'corner');
+    assert.deepEqual(s.parts.map((p) => p.material?.unit ?? null), ['枚', null], 'パレットだけに資材の印が付く');
   },
   async '3 段階の密度と 1366px でもはみ出さない'(a) {
     const { page } = a;

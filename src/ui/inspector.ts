@@ -6,6 +6,7 @@ import type { Part } from '../core/types';
 import { packsOf } from '../ops/packs';
 import { overhang } from '../ops/parts';
 import { button, h, icon, mm } from './dom';
+import { materialForm } from './materialform';
 import { packForm, splitForm } from './packform';
 import { colorPicker, NumberField, section, TextField } from './fields';
 import { menuButton } from './menu';
@@ -36,7 +37,7 @@ export function inspector(c: Context, host: HTMLElement): void {
 
   const single = (p: Part): void => {
     const kind = c.catalog.kinds.find((k) => k.kind === p.kind);
-    const name = new TextField('', (v) => c.actions.patch(p.id, { name: v || kind?.label || '部品' }, `name:${p.id}`));
+    const name = new TextField('', (v) => c.actions.rename(p.id, v || kind?.label || '部品'));
     const onError = (e: UserError | null): void => {
       params.forEach((f, k) => f.error(e?.key === k ? e.message : null));
       if (e && (!e.key || !params.has(e.key))) c.actions.fail(e);
@@ -61,11 +62,13 @@ export function inspector(c: Context, host: HTMLElement): void {
     let angle = 15;
     turn.set(angle);
     const note = h('div');
+    const used = materialForm(c, p.id);
     const split = p.kind === 'stack' ? splitForm(c, p.id) : null;
     host.replaceChildren(head(name.el), h('div', { class: 'panel-body', 'data-form': '' }, note,
       params.size ? section('size', '大きさ', true, h('div', { class: 'grid2' }, ...[...params.values()].map((f) => f.el))) : null,
       split && section('split', '小分けにして包む', true, split.el),
       section('relation', '置き方', true, relations(true)),
+      section('material', '使用資材', true, used.el),
       section('position', '細かい位置・角度', false, h('div', { class: 'grid2' }, ...pos.map((f) => f.el), turn.el), button('この角度で回す', 'fa-rotate', () => void c.actions.turn('y', angle), 'btn small')),
       section('color', '色', false, color.el)));
     update = () => {
@@ -77,6 +80,7 @@ export function inspector(c: Context, host: HTMLElement): void {
       pos[0].set(r[1]); pos[1].set(r[0]); pos[2].set(r[2]);
       color.set(q.color);
       split?.update();
+      used.update();
       const o = overhang(c.store.project, q);
       note.replaceChildren(...(o ? [h('div', { class: 'note warn' }, icon('fa-triangle-exclamation'),
         h('span', {}, `注意：「${o.base}」から最大 ${mm(Math.max(o.x, o.z))} mm はみ出しています`))] : []));

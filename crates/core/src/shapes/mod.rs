@@ -8,7 +8,7 @@ mod stack;
 mod trace;
 
 use crate::mesh::{circle, Mesh};
-use crate::model::{Contours, Params, Part, Res, UserError};
+use crate::model::{Contours, Material, Params, Part, Res, UserError, fmt_mm};
 use glam::DVec3;
 use serde::Serialize;
 
@@ -54,6 +54,10 @@ pub trait Shape: Sync {
         self.mesh(p, c)
     }
     fn size_text(&self, p: &Params) -> String;
+    /// 資材として数えるときの個数と、1 個の寸法
+    fn pieces(&self, p: &Params) -> (u32, String) {
+        (1, self.size_text(p))
+    }
     /// 入力どうしの矛盾の確認（範囲の確認は共通処理が行う）
     fn check(&self, _p: &Params, _c: &Contours) -> Res<()> {
         Ok(())
@@ -119,6 +123,23 @@ pub fn thin(v: f64) -> String {
     format!("{}", (v * 1000.).round() / 1000.)
 }
 
+/// 使用資材としての個数と、1 個の寸法
+pub fn pieces(part: &Part) -> Res<(u32, String)> {
+    let (s, p) = resolve(&part.kind, &part.params, &part.contours)?;
+    Ok(if part.contours.is_empty() { s.pieces(&p) } else { (1, size_text(part)?) })
+}
+
+/// 寸法の書き方。なぞった形は、外形の幅×奥行×高さ。
+pub fn size_text(part: &Part) -> Res<String> {
+    let (s, p) = resolve(&part.kind, &part.params, &part.contours)?;
+    if part.contours.is_empty() {
+        return Ok(s.size_text(&p));
+    }
+    let (lo, hi) = s.mesh(&p, &part.contours).bounds();
+    let d = hi - lo;
+    Ok(format!("{}×{}×{}", fmt_mm(d.x), fmt_mm(d.z), fmt_mm(d.y)))
+}
+
 pub fn part_mesh_at(part: &Part, pitch: f64) -> Res<Mesh> {
     let (s, p) = resolve(&part.kind, &part.params, &part.contours)?;
     Ok(s.mesh_at(&p, &part.contours, pitch).map(|v| part.to_world(v)))
@@ -159,6 +180,8 @@ pub struct Preset {
     pub lay: bool,
     /// 部品を選んでいるときは、その下に敷く
     pub under: bool,
+    /// 使用資材として数えるもの
+    pub material: Option<Material>,
     pub summary: String,
 }
 
@@ -167,16 +190,18 @@ pub fn presets() -> Vec<Preset> {
         let given: Params = vals.iter().map(|(k, v)| (k.to_string(), *v)).collect();
         let (s, params) = resolve(kind, &given, &vec![]).expect("部品棚の初期値は正しいこと");
         let summary = s.size_text(&params);
-        Preset { id, label, icon, shelf, kind, params, color, lay, under, summary }
+        Preset { id, label, icon, shelf, kind, params, color, lay, under, material: None, summary }
     };
+    let used = |unit, s: Preset| Preset { material: Some(Material::unit(unit)), ..s };
     let (work, solid) = ("よく使う部品", "基本の形");
     vec![
         p("coil-up", "コイル（穴が上）", "fa-compact-disc", work, "tube", &[("outer", 1000.), ("inner", 508.), ("height", 600.)], "#9db4c8", false, false),
         p("coil-side", "コイル（穴が横）", "fa-ring", work, "tube", &[("outer", 1000.), ("inner", 508.), ("height", 600.)], "#9db4c8", true, false),
-        p("pallet", "パレット", "fa-pallet", work, "pallet", &[], "#d9b27c", false, true),
+        used("枚", p("pallet", "パレット", "fa-pallet", work, "pallet", &[], "#d9b27c", false, true)),
         p("stack", "板の束", "fa-layer-group", work, "stack", &[], "#b4c3d0", false, false),
         p("carton", "段ボール箱", "fa-box", work, "box", &[("width", 400.), ("depth", 300.), ("height", 300.)], "#cfa977", false, false),
-        p("beam", "角材（まくら木）", "fa-grip-lines", work, "box", &[("width", 1000.), ("depth", 90.), ("height", 90.)], "#c99d63", false, true),
+        used("本", p("beam", "角材（まくら木）", "fa-grip-lines", work, "box", &[("width", 1000.), ("depth", 90.), ("height", 90.)], "#c99d63", false, true)),
+        used("枚", p("plank", "松板", "fa-minus", work, "box", &[("width", 1000.), ("depth", 100.), ("height", 15.)], "#e0c08a", false, true)),
         p("tube", "円筒（パイプ）", "fa-circle-notch", solid, "tube", &[("outer", 200.), ("inner", 160.), ("height", 500.)], "#8fb3d1", false, false),
         p("cylinder", "円柱", "fa-database", solid, "cylinder", &[], "#8fb3d1", false, false),
         p("box", "直方体", "fa-cube", solid, "box", &[], "#a9bfd3", false, false),

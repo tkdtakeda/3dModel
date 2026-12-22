@@ -1,7 +1,7 @@
 /** 部品への操作。すべて「今の内容 → 新しい内容」の関数で、画面には触れない。 */
 import * as THREE from 'three';
 import { boundsOf, dropOnto, ensureShapes, place } from '../core/geometry';
-import { newId, type Part, type Preset, type Project, type Quat, type Vec3 } from '../core/types';
+import { newId, type LibraryItem, type Part, type Preset, type Project, type Quat, type Vec3 } from '../core/types';
 import { contents, paperBetween, prune } from './wraptree';
 
 export const LAID: Quat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI / 2).toArray() as Quat;
@@ -122,9 +122,19 @@ export function uniqueName(p: Project, name: string): string {
 
 export async function fromPreset(p: Project, s: Preset): Promise<Part> {
   const part: Part = {
-    id: newId(), name: uniqueName(p, s.label), kind: s.kind, params: { ...s.params }, contours: [], pos: [0, 0, 0],
+    // 資材は同じ名前で数えるので、番号を付けない
+    id: newId(), name: s.material ? s.label.replace(/（[^）]*）/g, '') : uniqueName(p, s.label), kind: s.kind, params: { ...s.params }, contours: [], pos: [0, 0, 0],
     rot: s.lay ? LAID : [0, 0, 0, 1], color: s.color, restsOn: null, group: null, hidden: false, sample: false,
+    material: s.material && { ...s.material },
   };
+  await ensureShapes([part]);
+  return onFloor(part);
+}
+
+export async function fromLibrary(i: LibraryItem): Promise<Part | null> {
+  if (!i.shape) return null;
+  const { code, unit, note } = i;
+  const part: Part = { ...structuredClone(i.shape), id: newId(), name: i.name, pos: [0, 0, 0], restsOn: null, group: null, hidden: false, sample: false, material: { code, unit, note } };
   await ensureShapes([part]);
   return onFloor(part);
 }
@@ -209,13 +219,12 @@ export function duplicate(p: Project, ids: Set<string>): { project: Project; ids
   const dx = Math.round(box.max[0] - box.min[0] + 50);
   // 選んだものだけを包んでいる紙は、一緒に写す
   const papers = p.wraps.filter((w) => contents(p, w).every((q) => ids.has(q.id)));
-  const packed = new Set(papers.filter((w) => w.set).flatMap((w) => w.targets));
   for (const w of papers) map.set(w.id, newId());
   let out = p;
   for (const q of src) {
     if (q.group && !groups.has(q.group)) groups.set(q.group, newId());
     out = add(out, {
-      ...shifted(q, [dx, 0, 0]), id: map.get(q.id)!, name: packed.has(q.id) ? q.name : uniqueName(out, q.name.replace(/ \d+$/, '')), sample: false,
+      ...shifted(q, [dx, 0, 0]), id: map.get(q.id)!, sample: false,
       group: q.group ? groups.get(q.group)! : null, restsOn: q.restsOn ? map.get(q.restsOn) ?? null : null,
     });
   }

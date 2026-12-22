@@ -10,7 +10,20 @@ export interface Part {
   pos: Vec3; rot: Quat; color: string;
   restsOn: string | null; group: string | null;
   hidden: boolean; sample: boolean;
+  /** 使用資材なら、その情報。製品（包む中身）は null。 */
+  material: Material | null;
 }
+/** 使用資材として数えるための情報 */
+export interface Material { code: string; unit: string; note: string }
+/** 図に描かない資材 */
+export interface Extra { id: string; name: string; size: string; count: number; material: Material; sample: boolean }
+/** 登録した資材。shape がないものは、一覧にだけ載せる。 */
+export interface LibraryItem extends Material {
+  id: string; name: string; size: string;
+  shape: Pick<Part, 'kind' | 'params' | 'contours' | 'rot' | 'color'> | null;
+}
+export interface BomLine extends Material { key: string; name: string; size: string; count: number; total: number; parts: string[]; extras: string[]; wraps: string[] }
+export interface Bom { lines: BomLine[]; quantity: number; hidden: number }
 export interface Wrap {
   id: string; name: string;
   /** 包む相手。部品か、別の包紙 */
@@ -22,6 +35,7 @@ export interface Wrap {
   /** 小分け包みのひとそろい（部品の group と同じ値） */
   set: string | null;
   reveal: Reveal;
+  material: Material;
 }
 export type FaceState = 'show' | 'clear' | 'off';
 /** 中身の見せ方。紙の必要寸法には影響しない。 */
@@ -34,6 +48,9 @@ export interface Project {
   version: number; name: string;
   meta: { author: string; drawingNo: string; note: string };
   parts: Part[]; wraps: Wrap[]; measures: Measure[];
+  extras: Extra[];
+  /** 梱包数 */
+  quantity: number;
 }
 
 export interface ParamDef {
@@ -42,7 +59,7 @@ export interface ParamDef {
 export interface Kind { kind: string; label: string; icon: string; params: ParamDef[] }
 export interface Preset {
   id: string; label: string; icon: string; shelf: string; kind: string; params: Record<string, number>;
-  color: string; lay: boolean; under: boolean; summary: string;
+  color: string; lay: boolean; under: boolean; material: Material | null; summary: string;
 }
 export interface SampleInfo { id: string; purpose: string; title: string; summary: string; icon: string }
 export interface Catalog { kinds: Kind[]; presets: Preset[]; samples: SampleInfo[] }
@@ -59,12 +76,19 @@ export type DrawItem =
   | { t: 'line'; c: string; p: [number, number, number, number] }
   | { t: 'text'; x: number; y: number; s: string; size: number; anchor: string; bold: boolean; rot: number }
   | { t: 'circle'; x: number; y: number; r: number; c: string }
-  | { t: 'arrow'; p: [number, number, number, number, number, number] };
-export interface Drawing { width: number; height: number; scaleText: string; items: DrawItem[]; warnings: string[] }
-export interface DrawingOptions { paper: 'A4' | 'A3'; showWrap: boolean; hiddenLines: boolean; reveal: boolean; date: string }
+  | { t: 'arrow'; p: [number, number, number, number, number, number] }
+  | { t: 'image'; x: number; y: number; w: number; h: number };
+export interface Page { width: number; height: number; items: DrawItem[] }
+export interface Drawing { pages: Page[]; warnings: string[] }
+export interface DrawingOptions { paper: 'A4' | 'A3'; style: 'drawing' | 'picture'; materials: boolean; showWrap: boolean; hiddenLines: boolean; reveal: boolean; date: string }
 
-export const FILE_VERSION = 1;
+export const FILE_VERSION = 2;
 export const emptyProject = (): Project => ({
-  version: FILE_VERSION, name: '無題', meta: { author: '', drawingNo: '', note: '' }, parts: [], wraps: [], measures: [],
+  version: FILE_VERSION, name: '無題', meta: { author: '', drawingNo: '', note: '' }, parts: [], wraps: [], measures: [], extras: [], quantity: 1,
 });
+/** 今日の日付（例 2026-01-05） */
+export const today = (): string => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
 export const newId = (): string => crypto.randomUUID().slice(0, 13);

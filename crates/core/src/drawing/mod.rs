@@ -2,12 +2,14 @@
 mod dims;
 mod hlr;
 mod layout;
+mod picture;
 mod sheet;
+mod tables;
 
 use crate::mesh::Mesh;
 use crate::model::{Project, Res, UserError};
-use crate::{shapes, wrap};
-use serde::Deserialize;
+use crate::{bom, shapes, wrap};
+use serde::{Deserialize, Serialize};
 pub use sheet::Drawing;
 
 #[derive(Clone, Debug, Deserialize)]
@@ -17,6 +19,12 @@ pub struct Options {
     pub paper: String,
     pub show_wrap: bool,
     pub hidden_lines: bool,
+    /// "drawing"（寸法の図面）| "picture"（3D 画像と一覧）
+    #[serde(default)]
+    pub style: String,
+    /// 使用資材の一覧を載せる
+    #[serde(default)]
+    pub materials: bool,
     /// 立体図で中身を見せる
     #[serde(default)]
     pub reveal: bool,
@@ -27,6 +35,7 @@ pub struct Options {
 pub struct Body {
     pub name: String,
     pub size: String,
+    pub material: bool,
     /// 同じものをまとめるための印
     pub key: String,
     pub mesh: Mesh,
@@ -36,20 +45,41 @@ pub struct Body {
     pub part: Option<usize>,
 }
 
-fn contour_size(m: &Mesh) -> String {
-    let (lo, hi) = m.bounds();
-    let s = hi - lo;
-    use crate::model::fmt_mm as f;
-    format!("{}×{}×{}", f(s.x), f(s.z), f(s.y))
+/// 用紙の幅・高さと、右の列の幅
+pub fn paper(opt: &Options) -> (f64, f64, f64) {
+    if opt.paper == "A3" { (420., 297., 118.) } else { (297., 210., 88.) }
 }
 
-pub fn make(project: &Project, opt: &Options) -> Res<Drawing> {
-    let mut bodies = vec![];
+#[derive(Debug, Serialize)]
+pub struct Document {
+    pub pages: Vec<Drawing>,
+    pub warnings: Vec<String>,
+}
+
+pub fn make(project: &Project, opt: &Options) -> Res<Document> {
+    if !project.parts.iter().any(|p| !p.hidden) {
+        return Err(UserError::new("図面にする部品がありません。先に部品を置いてください"));
+    }
+    let bom = if opt.materials { Some(bom::list(project)?) } else { None };
+    let mut pages = if opt.style == "picture" {
+        picture::compose(project, opt, bom.as_ref())
+    } else {
+        let bodies = bodies(project, opt)?;
+        layout::compose(project, opt, &bodies, &layout::Numbers::new(&bodies), bom.as_ref())
+    };
+    tables::page_numbers(&mut pages);
+    let warnings = pages.iter_mut().flat_map(|p| std::mem::take(&mut p.warnings)).collect();
+    Ok(Document { pages, warnings })
+}
+
+fn bodies(project: &Project, opt: &Options) -> Res<Vec<Body>> {
+    let mut out = vec![];
     for (i, p) in project.parts.iter().enumerate().filter(|(_, p)| !p.hidden) {
-        let (s, params) = shapes::resolve(&p.kind, &p.params, &p.contours)?;
-        let size = if p.contours.is_empty() { s.size_text(&params) } else { contour_size(&s.mesh(&params, &p.contours)) };
-        bodies.push(Body {
-            key: format!("{}|{}|{}", p.kind, p.name, size),
+        let size = shapes::size_text(p)?;
+        let material = bom::part_key(p)?;
+        out.push(Body {
+            material: material.is_some(),
+            key: material.unwrap_or_else(|| format!("{}|{}|{}", p.kind, p.name, size)),
             name: p.name.clone(),
             size,
             mesh: shapes::part_mesh(p)?,
@@ -57,10 +87,6 @@ pub fn make(project: &Project, opt: &Options) -> Res<Drawing> {
             part: Some(i),
         });
     }
-    if bodies.is_empty() {
-        return Err(UserError::new("図面にする部品がありません。先に部品を置いてください"));
-    }
-    let mut papers = vec![];
     if opt.show_wrap {
         let visible: Vec<_> = project.parts.iter().filter(|p| !p.hidden).cloned().collect();
         for w in project.wraps.iter().filter(|w| !w.hidden) {
@@ -69,15 +95,18 @@ pub fn make(project: &Project, opt: &Options) -> Res<Drawing> {
                 continue;
             }
             let r = wrap::wrap(&visible, &project.wraps, w)?;
-            // 小分けの包紙は、同じ寸法のものを 1 行にまとめる
-            let sizes: Vec<String> = r.info.sheets.iter().map(|s| format!("{:.1}x{:.1}", s.length, s.width)).collect();
-            let key = format!("{}|{}", w.set.as_ref().unwrap_or(&w.id), sizes.join(","));
+            // 一覧の寸法は隠した部品も含めて計算するので、番号の印も同じ条件でそろえる
+            let key = if visible.len() == project.parts.len() {
+                bom::wrap_key(w, &r.info)
+            } else {
+                bom::wrap_key(w, &wrap::wrap(&project.parts, &project.wraps, w)?.info)
+            };
             let opened = (opt.reveal && w.reveal.mode != "none" && !r.info.reveal_blocked).then_some(r.paper);
-            bodies.push(Body { key: key.clone(), name: w.name.clone(), size: String::new(), mesh: r.plain, opened, part: None });
-            papers.push((key, r.info));
+            let size = format!("紙の厚み {}", shapes::thin(w.thickness));
+            out.push(Body { key, material: true, name: w.name.clone(), size, mesh: r.plain, opened, part: None });
         }
     }
-    Ok(layout::compose(project, opt, &bodies, &papers))
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -86,14 +115,16 @@ mod tests {
     use crate::samples;
 
     fn opt(show_wrap: bool, paper: &str) -> Options {
-        Options { paper: paper.into(), show_wrap, reveal: true, hidden_lines: true, date: "2026-01-01".into() }
+        Options { paper: paper.into(), show_wrap, style: String::new(), materials: true, reveal: true, hidden_lines: true, date: "2026-01-01".into() }
     }
 
     #[test]
     fn all_samples_fit_on_paper() {
         for s in samples::list() {
             for paper in ["A4", "A3"] {
-                let d = make(&samples::build(s.id).unwrap(), &opt(true, paper)).unwrap();
+                let doc = make(&samples::build(s.id).unwrap(), &opt(true, paper)).unwrap();
+                let d = &doc.pages[0];
+                assert_eq!(doc.pages.len(), 1, "{} {paper}：1 枚に収まる", s.id);
                 for (x, y) in d.points() {
                     assert!(x >= 0. && y >= 0. && x <= d.width && y <= d.height, "{} {paper}: ({x},{y})", s.id);
                 }
@@ -105,7 +136,7 @@ mod tests {
     fn texts_do_not_overlap() {
         for s in samples::list() {
             for paper in ["A4", "A3"] {
-                let b = make(&samples::build(s.id).unwrap(), &opt(true, paper)).unwrap().text_boxes();
+                let b = make(&samples::build(s.id).unwrap(), &opt(true, paper)).unwrap().pages[0].text_boxes();
                 for (i, p) in b.iter().enumerate() {
                     for q in &b[i + 1..] {
                         let hit = p.1[0] < q.1[2] - 0.2 && q.1[0] < p.1[2] - 0.2 && p.1[1] < q.1[3] - 0.2 && q.1[1] < p.1[3] - 0.2;
@@ -119,7 +150,7 @@ mod tests {
     #[test]
     fn coil_drawing_has_key_dimensions() {
         let d = make(&samples::build("coil-pack").unwrap(), &opt(false, "A3")).unwrap();
-        let t = d.texts();
+        let t = d.pages[0].texts();
         for want in ["744", "600", "144", "1100", "外径 φ1000", "内径 φ508"] {
             assert!(t.iter().any(|x| x == want), "{want} がない: {t:?}");
         }
@@ -130,5 +161,36 @@ mod tests {
         let mut p = samples::build("shapes").unwrap();
         p.parts.clear();
         assert!(make(&p, &opt(true, "A4")).is_err());
+    }
+
+    #[test]
+    fn long_lists_continue_on_more_pages_without_losing_lines() {
+        let mut p = samples::build("coil-pack").unwrap();
+        for i in 0..60 {
+            p.extras.push(crate::model::Extra { id: i.to_string(), name: format!("資材{i:02}"), size: String::new(), count: i + 1, material: Default::default(), sample: false });
+        }
+        p.quantity = 3;
+        for style in ["drawing", "picture"] {
+            let doc = make(&p, &Options { style: style.into(), ..opt(true, "A4") }).unwrap();
+            assert!(doc.pages.len() >= 3, "{style}: {}", doc.pages.len());
+            for i in 0..60 {
+                let name = format!("資材{i:02}");
+                assert_eq!(doc.pages[1..].iter().flat_map(|d| d.texts()).filter(|t| *t == name).count(), 1, "{style} {name}");
+            }
+            for d in &doc.pages {
+                assert!(d.points().iter().all(|(x, y)| *x >= 0. && *y >= 0. && *x <= d.width && *y <= d.height));
+            }
+        }
+    }
+
+    #[test]
+    fn balloons_and_material_list_share_numbers() {
+        let d = make(&samples::build("coil-side").unwrap(), &opt(true, "A3")).unwrap();
+        let t = d.pages[0].texts();
+        let no = |name: &str| t[t.iter().position(|x| x == name).unwrap_or_else(|| panic!("{name}: {t:?}")) - 1].clone();
+        // 製品が先、資材が後
+        assert_eq!((no("コイル（小）").as_str(), no("パレット").as_str(), no("まくら木").as_str()), ("1", "2", "3"));
+        assert!(t.iter().any(|x| x.contains("外まわり")), "紙の種類が切れずに読める: {t:?}");
+        assert!(t.iter().all(|x| !x.contains('…')), "{t:?}");
     }
 }

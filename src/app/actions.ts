@@ -1,10 +1,12 @@
 /** 利用者の操作 1 つひとつ。内容の変更 → 知らせ、までを受け持つ。 */
 import { backend, latestOnly, type UserError } from '../core/backend';
+import { copyTable } from '../core/clipboard';
 import { ensureShapes, shapeOf } from '../core/geometry';
-import { emptyProject, newId, type FaceState, type Part, type Preset, type Project, type Reveal, type Vec3, type WrapInfo } from '../core/types';
+import { emptyProject, newId, today, type Bom, type FaceState, type LibraryItem, type Material, type Part, type Preset, type Project, type Reveal, type Vec3, type WrapInfo } from '../core/types';
+import { addExtra, material, removeExtra, sameMaterial, type ExtraDraft } from '../ops/materials';
 import * as ops from '../ops/parts';
 import { countsOf, packProblem, packsOf, packText, repack, specOf, type PackSpec } from '../ops/packs';
-import { clearSamples, mergeSample, nameOf, newWrap, PLAIN, removeWrap, sampleCount, upgrade, wrapTargets } from '../ops/project';
+import { clearSamples, mergeSample, nameOf, newWrap, PLAIN, removeWrap, sampleCount, wrapTargets } from '../ops/project';
 import { contents, isOutermost, outsides, related, siblings } from '../ops/wraptree';
 import type { Context } from './context';
 
@@ -42,30 +44,33 @@ export class Actions {
   // ── 置く ──
   addPreset(s: Preset): Promise<void> {
     return this.guard(async () => {
-      const part = await ops.fromPreset(this.p, s);
-      const chosen = this.c.store.selected;
-      const near = chosen.length === 1 ? chosen[0] : undefined;
-      const nearIsBase = !!near && this.isBase(near);
-      let next: Project, message: string;
-      if (near && s.under && !nearIsBase) {
-        next = ops.addUnder(this.p, part, near.id);
-        message = `「${near.name}」の下に敷きました`;
-      } else if (near && nearIsBase && !s.under) {
-        next = ops.addOnTop(this.p, part, near.id);
-        message = `「${near.name}」の上に載せました`;
-      } else {
-        next = ops.addBeside(this.p, part);
-        message = `「${part.name}」を置きました`;
-      }
-      this.c.store.commit(next);
-      this.c.store.select([part.id]);
-      this.frame(this.p.parts.length === 1);
-      this.told('ok', message);
+      this.put(await ops.fromPreset(this.p, s), s.under);
     });
+  }
+  /** 選んでいる部品との関係を見て、敷く・載せる・横に置くを決める */
+  private put(part: Part, under: boolean): void {
+    const chosen = this.c.store.selected;
+    const near = chosen.length === 1 ? chosen[0] : undefined;
+    const nearIsBase = !!near && this.isBase(near);
+    let next: Project, message: string;
+    if (near && under && !nearIsBase) {
+      next = ops.addUnder(this.p, part, near.id);
+      message = `「${near.name}」の下に敷きました`;
+    } else if (near && nearIsBase && !under) {
+      next = ops.addOnTop(this.p, part, near.id);
+      message = `「${near.name}」の上に載せました`;
+    } else {
+      next = ops.addBeside(this.p, part);
+      message = `「${part.name}」を置きました`;
+    }
+    this.c.store.commit(next);
+    this.c.store.select([part.id]);
+    this.frame(this.p.parts.length === 1);
+    this.told('ok', message);
   }
   /** 敷くためのもの（パレット・角材など）か */
   isBase(q: Part): boolean {
-    return q.kind === 'pallet' || this.c.catalog.presets.some((s) => s.under && s.kind === q.kind && s.color === q.color);
+    return q.kind === 'pallet' || !!q.material;
   }
 
   addTraced(part: Part): void {
@@ -104,6 +109,77 @@ export class Actions {
     this.reshapeLatest(this.pending);
   }
   dropPending(): void { this.pending = null; this.onParamError = () => {}; }
+
+  // ── 使用資材 ──
+  /** 名前を変える。同じ資材は一緒に変える（1 つだけ変えると、数が割れてしまうため）。 */
+  rename(id: string, name: string): void { this.editPeers(id, 'name', (q) => ({ ...q, name })); }
+  editMaterial(id: string, patch: Partial<Material>): void {
+    this.editPeers(id, Object.keys(patch)[0], (q) => (q.material ? { ...q, material: { ...q.material, ...patch } } : q));
+  }
+  /** 入力の途中でたまたま別の資材と同じ名前になっても巻き込まないよう、相手は入力を始めたときに決める */
+  private peers: { session: number; id: string; ids: Set<string> } | null = null;
+  private editPeers(id: string, key: string, fn: (q: Part) => Part): void {
+    const q = ops.partById(this.p, id);
+    if (!q) return;
+    const { session } = this.c.store;
+    if (this.peers?.session !== session || this.peers.id !== id) this.peers = { session, id, ids: new Set(sameMaterial(this.p, q)) };
+    const { ids } = this.peers;
+    this.c.store.commit({ ...this.p, parts: this.p.parts.map((o) => (ids.has(o.id) ? fn(o) : o)) }, `${key}:${id}`);
+  }
+  useAsMaterial(id: string, on: boolean): void { this.patch(id, { material: on ? material() : null }); }
+  libraryDraft(q: Part): Omit<LibraryItem, 'id'> {
+    const { kind, params, contours, rot, color } = q;
+    return { name: q.name, size: this.sizeText(q), ...(q.material ?? material()), shape: { kind, params, contours, rot, color } };
+  }
+  registerPart(id: string): Promise<void> {
+    return this.guard(async () => {
+      const q = ops.partById(this.p, id);
+      if (!q) return;
+      await this.c.library.put(this.libraryDraft(q));
+      this.c.toasts.show('ok', `「${q.name}」を部品棚の「登録した資材」に入れました`);
+    });
+  }
+  useLibrary(i: LibraryItem): Promise<void> {
+    return this.guard(async () => {
+      const part = await ops.fromLibrary(i);
+      if (part) this.put(part, true);
+      else {
+        const { name, size, code, unit, note } = i;
+        this.c.store.commit(addExtra(this.p, { name, size, count: 1, material: { code, unit, note } }));
+        this.told('ok', `「${name}」を使用資材の一覧に 1 ${unit} 足しました`);
+      }
+    });
+  }
+  forget(i: LibraryItem): Promise<void> {
+    return this.guard(async () => {
+      const before = this.c.library.items;
+      await this.c.library.remove(i.id);
+      this.c.toasts.show('info', `「${i.name}」の登録を消しました。置いてある部品はそのままです`, { label: '元に戻す', run: () => void this.guard(() => this.c.library.replace(before)) });
+    });
+  }
+  addExtra(d: ExtraDraft, register: boolean): void {
+    this.c.store.commit(addExtra(this.p, d));
+    this.told('ok', `「${d.name}」を一覧に足しました`);
+    if (register) void this.guard(() => this.c.library.put({ name: d.name, size: d.size, ...d.material, shape: null }));
+  }
+  removeExtra(id: string): void {
+    this.c.store.commit(removeExtra(this.p, id));
+    this.told('info', '一覧から外しました');
+  }
+  exportMaterials(): Promise<void> {
+    return this.guard(async () => {
+      const project = this.p;
+      const data = await backend.core<string>('materials_xlsx', { project, date: today() });
+      const path = await backend.exportDrawing({ format: 'xlsx', name: `${project.name}_使用資材`, data: [data], px: [0, 0], paper: [0, 0] });
+      if (path) this.c.toasts.show('ok', `一覧を保存しました：${path}`);
+    });
+  }
+  copyMaterials(b: Bom): void {
+    try {
+      copyTable([['品名', '品番・資材コード', '寸法 (mm)', '1 梱包の数', '合計', '単位', '備考'], ...b.lines.map((l) => [l.name, l.code, l.size, l.count, l.total, l.unit, l.note])]);
+      this.c.toasts.show('ok', `${b.lines.length} 行をコピーしました。Excel で Ctrl+V を押すと貼り付きます`);
+    } catch (e) { this.fail(e); }
+  }
 
   patch(id: string, patch: Partial<Part>, merge = ''): void { this.c.store.commit(ops.patchPart(this.p, id, patch), merge); }
   patchSelected(patch: Partial<Part>, merge = ''): void {
@@ -311,8 +387,7 @@ export class Actions {
       this.c.toasts.show('ok', `「${f.project.name}」を開きました`);
     });
   }
-  async load(file: Project, path: string | null, dirty = false): Promise<void> {
-    const p = upgrade(file);
+  async load(p: Project, path: string | null, dirty = false): Promise<void> {
     await ensureShapes(p.parts);
     this.c.store.load(p, path, dirty);
     this.c.store.setMode('model');

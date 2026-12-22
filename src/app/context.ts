@@ -7,10 +7,11 @@ import type { Interaction } from '../view3d/interaction';
 import type { WrapLayer } from '../view3d/layers';
 import type { Stage } from '../view3d/scene';
 import type { Actions } from './actions';
+import type { Library } from './library';
 
 export interface Context {
   store: Store; catalog: Catalog; stage: Stage; notes: Annotations; wraps: WrapLayer;
-  interaction: Interaction; toasts: Toasts; actions: Actions;
+  interaction: Interaction; toasts: Toasts; library: Library; actions: Actions;
 }
 
 /** 左のアイコン列から開くパネル。足すときは main.ts の一覧に加えるだけでよい。 */

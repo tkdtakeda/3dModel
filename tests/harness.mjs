@@ -35,16 +35,19 @@ export function playwright() {
 }
 
 /** 1 つの確認につき 1 画面。保存・自動保存・書き出しは記録するだけにする。 */
-export async function openApp(browser, url, core, { autosave = null, size = { width: 1366, height: 768 }, scale = 1 } = {}) {
+export async function openApp(browser, url, core, { autosave = null, library = [], size = { width: 1366, height: 768 }, scale = 1 } = {}) {
   const ctx = await browser.newContext({ viewport: size, deviceScaleFactor: scale, locale: 'ja-JP' });
   const page = await ctx.newPage();
-  const log = { saved: null, exported: [], autosave, errors: [], toOpen: null };
+  const log = { saved: null, exported: [], autosave, library, errors: [], toOpen: null };
   page.on('pageerror', (e) => log.errors.push(String(e)));
   page.on('console', (m) => { if (m.type() === 'error') log.errors.push(m.text()); });
   await page.exposeFunction('__tsumikiRaw', async (cmd, a) => {
     if (cmd === 'core_call') return core.call(a.cmd, a.payload);
     if (cmd === 'save_project') { log.saved = a.project; return { ok: a.path ?? 'C:\\work\\test.tsumiki.json' }; }
-    if (cmd === 'open_project') return { ok: log.toOpen && { path: 'C:\\work\\x.json', project: log.toOpen } };
+    // 本体と同じく、読み込むときは計算部で確かめて今の形にそろえる
+    if (cmd === 'open_project') { const r = await core.call('validate', log.toOpen); return r.err ? r : { ok: { path: 'C:\\work\\x.json', project: r.ok } }; }
+    if (cmd === 'library_read') return { ok: log.library };
+    if (cmd === 'library_write') { log.library = a.items; return { ok: null }; }
     if (cmd === 'export_drawing') { log.exported.push(a.file); return { ok: `C:\\work\\out.${a.file.format}` }; }
     if (cmd === 'autosave_write') { log.autosave = a.project; return { ok: null }; }
     if (cmd === 'autosave_read') return { ok: log.autosave };

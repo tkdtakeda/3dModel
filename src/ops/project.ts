@@ -1,22 +1,18 @@
 /** 包紙・サンプル・はかる、に関する操作。 */
 import { boundsOf } from '../core/geometry';
 import { newId, type Part, type Project, type Reveal, type Wrap } from '../core/types';
+import { material } from './materials';
 import { settle } from './parts';
 import { coverings, prune, siblings } from './wraptree';
 
 export const PLAIN: Reveal = { mode: 'none', amount: 0.5, corner: 'front-right', faces: {} };
 
-/** 前の版で保存したファイルに、新しい項目を補う */
-export const upgrade = (p: Project): Project => ({
-  ...p, wraps: p.wraps.map((w) => ({ ...w, set: w.set ?? null, reveal: { ...PLAIN, ...w.reveal } })),
-});
-
-/** 包む相手の候補：選んでいればそれ、なければ土台（パレット）以外の全部 */
+/** 包む相手の候補：選んでいればそれ、なければ製品（資材ではない部品）の全部 */
 function wrapParts(p: Project, selection: ReadonlySet<string>): Part[] {
   const visible = p.parts.filter((q) => !q.hidden);
   const chosen = visible.filter((q) => selection.has(q.id));
   if (chosen.length) return chosen;
-  const load = visible.filter((q) => q.kind !== 'pallet');
+  const load = visible.filter((q) => q.kind !== 'pallet' && !q.material);
   return load.length ? load : visible;
 }
 /** すでに包んであるものは、包んだままの 1 つとして数える（二重に包める） */
@@ -33,7 +29,7 @@ export function newWrap(p: Project, targets: string[], title = ''): Wrap {
   for (let i = 2; taken(unique); i++) unique = `${name} ${i}`;
   return {
     id: newId(), name: unique, targets, axis: 'auto', thickness: 0.2, gsm: 120, overlap: 100, turns: 1,
-    fold: 100, rollWidth: 1200, coverStart: true, coverEnd: true, bore: true, color: outer ? '#b98d55' : '#c9a26b', hidden: false, sample: false, set: null, reveal: PLAIN,
+    fold: 100, rollWidth: 1200, coverStart: true, coverEnd: true, bore: true, color: outer ? '#b98d55' : '#c9a26b', hidden: false, sample: false, set: null, reveal: PLAIN, material: material('枚'),
   };
 }
 
@@ -56,13 +52,15 @@ export function removeWrap(p: Project, id: string): Project {
 }
 
 export const sampleCount = (p: Project): number =>
-  p.parts.filter((q) => q.sample).length + p.wraps.filter((w) => w.sample).length + p.measures.filter((m) => m.sample).length;
+  p.parts.filter((q) => q.sample).length + p.wraps.filter((w) => w.sample).length + p.measures.filter((m) => m.sample).length + p.extras.filter((e) => e.sample).length;
 
 /** サンプルだけを消す。自分で作った部品の下にあったときも、部品はその場に残す。 */
 export function clearSamples(p: Project): Project {
   const gone = new Set(p.parts.filter((q) => q.sample).map((q) => q.id));
+  const extras = p.extras.filter((e) => !e.sample);
+  const own = extras.length > 0 || p.parts.some((q) => !q.sample);
   return {
-    ...p,
+    ...p, extras, quantity: own ? p.quantity : 1,
     parts: p.parts.filter((q) => !q.sample).map((q) => (q.restsOn && gone.has(q.restsOn) ? { ...q, restsOn: null } : q)),
     wraps: prune(p.wraps, new Set([...gone, ...p.wraps.filter((w) => w.sample).map((w) => w.id)])),
     measures: p.measures.filter((m) => !m.sample),
@@ -79,6 +77,8 @@ export function mergeSample(p: Project, sample: Project): Project {
   return {
     ...mine,
     name: mine.parts.length ? mine.name : sample.name,
+    quantity: mine.parts.length || mine.extras.length ? mine.quantity : sample.quantity,
+    extras: [...mine.extras, ...sample.extras.map((e) => ({ ...e, id: newId() }))],
     parts: [...mine.parts, ...sample.parts.map((q) => ({
       ...q, id: ids.get(q.id)!, group: groups.get(q.group) ?? null, restsOn: q.restsOn ? ids.get(q.restsOn) ?? null : null, pos: [q.pos[0] + dx, q.pos[1], q.pos[2]] as Part['pos'],
     }))],

@@ -1,15 +1,15 @@
 //! 図・寸法・表を紙の上に配置する。
 use super::dims::{breaks, callouts, measured, Callout};
 use super::hlr::{Lines, Scene, View};
-use super::sheet::{ellipsis, text_width, Drawing, Item};
+use super::sheet::{text_width, Drawing, Item};
+use super::tables::{self, col as col_of, fitting, list_pages, material_table, material_title, note, paper_total, table, title_block, Row, MARGIN};
+use crate::bom::{Bom, Line};
 use super::{Body, Options};
 use crate::mesh::{bounds_of, Mesh};
 use crate::model::{fmt_mm, Project};
 use crate::shapes;
-use crate::wrap::WrapInfo;
 use glam::DVec3;
 
-const MARGIN: f64 = 10.;
 const TEXT: f64 = 3.;
 /// 寸法線の段の間隔
 const LEVEL: f64 = 7.;
@@ -172,110 +172,47 @@ fn draw_measures(d: &mut Drawing, p: &Placed, list: &[(usize, [f64; 4], String)]
     }
 }
 
-struct Row {
-    no: String,
-    name: String,
-    size: String,
-    qty: String,
+/// 部品番号。製品 → 資材 → 包紙の順に振り、同じものは 1 つの番号にまとめる。
+pub struct Numbers {
+    /// 立体ごとの番号（0 から）
+    of: Vec<usize>,
+    kinds: Vec<Kind>,
+}
+struct Kind {
+    key: String,
+    first: usize,
+    count: usize,
 }
 
-/// 同じ部品をまとめて番号を振る。戻り値は（表の行, 立体ごとの行番号）。
-fn numbering(bodies: &[Body]) -> (Vec<Row>, Vec<usize>) {
-    let mut keys: Vec<&str> = vec![];
-    let mut qty: Vec<usize> = vec![];
-    let of: Vec<usize> = bodies
-        .iter()
-        .map(|b| {
-            let i = keys.iter().position(|k| *k == b.key).unwrap_or_else(|| {
-                keys.push(&b.key);
-                qty.push(0);
-                keys.len() - 1
-            });
-            qty[i] += 1;
-            i
-        })
-        .collect();
-    let rows = (0..keys.len())
-        .map(|i| {
-            let b = &bodies[of.iter().position(|o| *o == i).unwrap_or(0)];
-            let size = if b.part.is_some() { b.size.clone() } else { "下の「包紙」の表".into() };
-            Row { no: (i + 1).to_string(), name: b.name.clone(), size, qty: qty[i].to_string() }
-        })
-        .collect();
-    (rows, of)
-}
-
-fn table(d: &mut Drawing, x: f64, y: f64, w: f64, title: &str, heads: [&str; 4], rows: &[Row], max: usize) -> f64 {
-    let (row, size) = (5.6, 2.7);
-    let cols = [w * 0.09, w * 0.33, w * 0.47, w * 0.11];
-    d.bold(x, y + 3.4, title, 3.2, "start");
-    let mut cy = y + 5.;
-    let shown = if rows.len() > max { max - 1 } else { rows.len() };
-    let mut line = |d: &mut Drawing, cells: [&str; 4], bold: bool| {
-        d.rect("thin", x, cy, w, row);
-        let mut cx = x;
-        for (i, c) in cells.iter().enumerate() {
-            if i > 0 {
-                d.line("thin", cx, cy, cx, cy + row);
+impl Numbers {
+    pub fn new(bodies: &[Body]) -> Self {
+        let mut kinds: Vec<Kind> = vec![];
+        for (i, b) in bodies.iter().enumerate() {
+            match kinds.iter_mut().find(|k| k.key == b.key) {
+                Some(k) => k.count += 1,
+                None => kinds.push(Kind { key: b.key.clone(), first: i, count: 1 }),
             }
-            let s = ellipsis(c, size, cols[i] - 1.6);
-            let (tx, anchor) = if i == 0 || i == 3 { (cx + cols[i] / 2., "middle") } else { (cx + 1., "start") };
-            if bold { d.bold(tx, cy + 3.9, s, size, anchor) } else { d.text(tx, cy + 3.9, s, size, anchor) }
-            cx += cols[i];
         }
-        cy += row;
-    };
-    line(d, heads, true);
-    for r in &rows[..shown] {
-        line(d, [&r.no, &r.name, &r.size, &r.qty], false);
+        kinds.sort_by_key(|k| (bodies[k.first].part.is_none(), bodies[k.first].material));
+        let of = bodies.iter().map(|b| kinds.iter().position(|k| k.key == b.key).unwrap_or(0)).collect();
+        Self { of, kinds }
     }
-    if shown < rows.len() {
-        let more = format!("ほか {} 種類", rows.len() - shown);
-        line(d, ["", &more, "", ""], false);
-        d.warnings.push(format!("{title}に入りきらない行があります（{more}）。A3 にすると多く入ります"));
+    /// 一覧の行の番号。図に出ていないものは「－」。
+    pub fn line(&self, l: &Line) -> String {
+        let hit = self.kinds.iter().position(|k| k.key == l.key || l.key.strip_prefix(k.key.as_str()).is_some_and(|r| !l.wraps.is_empty() && r.starts_with('|')));
+        hit.map_or("－".into(), |i| (i + 1).to_string())
     }
-    cy
-}
-
-fn projection_mark(d: &mut Drawing, x: f64, y: f64) {
-    // 第三角法の記号：左に円、右に円すい台
-    d.items.push(Item::Circle { x: x + 2.2, y, r: 2., c: "thin" });
-    d.items.push(Item::Circle { x: x + 2.2, y, r: 1., c: "thin" });
-    let l = x + 6.;
-    d.line("thin", l, y - 1., l, y + 1.);
-    d.line("thin", l + 4.5, y - 2., l + 4.5, y + 2.);
-    d.line("thin", l, y - 1., l + 4.5, y - 2.);
-    d.line("thin", l, y + 1., l + 4.5, y + 2.);
-}
-
-fn title_block(d: &mut Drawing, project: &Project, opt: &Options, x: f64, bottom: f64, w: f64) -> f64 {
-    let (row, label) = (7., 2.2);
-    let y = bottom - row * 4. - 2.;
-    let half = w / 2.;
-    d.rect("frame", x, y, w, bottom - y);
-    let cell = |d: &mut Drawing, cx: f64, cy: f64, cw: f64, head: &str, value: &str, size: f64| {
-        d.text(cx + 1., cy + 2.6, head, label, "start");
-        let v = ellipsis(value, size, cw - 12.);
-        d.bold(cx + 11., cy + 4.9, v, size, "start");
-    };
-    cell(d, x, y + 0.5, w, "品名", &project.name, 4.);
-    let mut cy = y + row + 2.;
-    let m = &project.meta;
-    let scale = d.scale_text.clone();
-    for (a, b) in [(("図番", m.drawing_no.as_str()), ("尺度", scale.as_str())), (("作成", m.author.as_str()), ("日付", opt.date.as_str()))] {
-        d.line("thin", x, cy, x + w, cy);
-        d.line("thin", x + half, cy, x + half, cy + row);
-        cell(d, x, cy, half, a.0, a.1, 3.);
-        cell(d, x + half, cy, half, b.0, b.1, 3.);
-        cy += row;
+    fn products(&self, bodies: &[Body], all: bool) -> Vec<Row> {
+        self.kinds
+            .iter()
+            .enumerate()
+            .filter(|(_, k)| all || !bodies[k.first].material)
+            .map(|(i, k)| {
+                let b = &bodies[k.first];
+                Row { cells: vec![(i + 1).to_string(), b.name.clone(), b.size.clone(), k.count.to_string()], sub: String::new() }
+            })
+            .collect()
     }
-    d.line("thin", x, cy, x + w, cy);
-    d.line("thin", x + half, cy, x + half, cy + row);
-    cell(d, x, cy, half, "単位", "mm", 3.);
-    d.text(x + half + 1., cy + 2.6, "投影法", label, "start");
-    projection_mark(d, x + half + 11., cy + 3.5);
-    d.text(x + half + 23., cy + 4.5, "第三角法", 2.4, "start");
-    y
 }
 
 /// 立体図に部品番号の丸を付ける
@@ -315,9 +252,9 @@ fn balloons(d: &mut Drawing, p: &Placed, scene: &Scene, of: &[usize], area: (f64
     }
 }
 
-pub fn compose(project: &Project, opt: &Options, bodies: &[Body], papers: &[(String, WrapInfo)]) -> Drawing {
-    let (width, height, col) = if opt.paper == "A3" { (420., 297., 118.) } else { (297., 210., 88.) };
-    let mut d = Drawing { width, height, scale_text: String::new(), items: vec![], warnings: vec![] };
+pub fn compose(project: &Project, opt: &Options, bodies: &[Body], numbers: &Numbers, bom: Option<&Bom>) -> Vec<Drawing> {
+    let (width, height, col) = super::paper(opt);
+    let mut d = Drawing::new(width, height);
     let meshes: Vec<&Mesh> = bodies.iter().map(|b| &b.mesh).collect();
 
     // ── 尺度を決める ──
@@ -337,7 +274,6 @@ pub fn compose(project: &Project, opt: &Options, bodies: &[Body], papers: &[(Str
         while s > 1e-9 && (need(s).0 > area_w || need(s).1 > area_h) { s *= 0.5 }
         s
     });
-    d.scale_text = scale_text(s);
 
     // ── 図の位置 ──（正面図の上に平面図、右に右側面図）
     let spare_x = (area_w - need(s).0) * 0.35;
@@ -428,48 +364,49 @@ pub fn compose(project: &Project, opt: &Options, bodies: &[Body], papers: &[(Str
         d.line("hidden", pi.px(l[0]), pi.py(l[1]), pi.px(l[2]), pi.py(l[3]));
     }
     d.text(ix0, MARGIN + CAPTION, if revealed { "立体図（尺度なし・中身を見せた姿）" } else { "立体図（尺度なし）" }, 2.8, "start");
-    let (rows, of) = numbering(bodies);
-    balloons(&mut d, &pi, &scene, &of, (iy0, iy1));
+    balloons(&mut d, &pi, &scene, &numbers.of, (iy0, iy1));
 
-    // ── 右の列：部品表・包紙・表題欄 ──
+    // ── 右の列：部品表・使用資材・表題欄 ──
     let cx = width - MARGIN - col;
     d.line("frame", cx, MARGIN, cx, height - MARGIN);
     let (tx, tw) = (cx + 3., col - 6.);
-    let title_top = title_block(&mut d, project, opt, cx, height - MARGIN, col);
-    let mut paper_rows = vec![];
-    let mut listed: Vec<&str> = vec![];
-    for (key, info) in papers {
-        if listed.contains(&key.as_str()) {
-            continue;
+    let title_top = title_block(&mut d, project, opt, Some(&scale_text(s)), cx, height - MARGIN, col);
+    let mut y = MARGIN + 3.;
+    let room = title_top - y - 5. - if project.meta.note.is_empty() { 0. } else { 8. };
+    let mut pages = vec![];
+    // 資材の一覧を載せないときは、資材も部品表に入れて番号の意味が分かるようにする
+    let products = numbers.products(bodies, bom.is_none());
+    let bom = bom.filter(|b| !b.lines.is_empty());
+    let listed = bom.map(|b| material_table(b, tw, |i| numbers.line(&b.lines[i])));
+    let list_h = listed.as_ref().map_or(0., |l| tables::height(&l.1) + 10.);
+    let both = tables::height(&products) + list_h <= room;
+    if !products.is_empty() {
+        let cols = [col_of("番", 0.09, true), col_of("品名", 0.33, false), col_of("寸法 (mm)", 0.47, false), col_of("数", 0.11, true)];
+        let left = room - if listed.is_some() { 8. } else { 0. };
+        let n = if both { products.len() } else { fitting(&products, left) };
+        y = table(&mut d, tx, y, tw, "部品表", &cols, &products[..n]);
+        if n < products.len() {
+            let more = products.len() - n;
+            d.warnings.push(format!("部品表に入りきらない部品が {more} 種類あります。A3 にすると多く入ります"));
         }
-        listed.push(key);
-        let same = papers.iter().filter(|p| p.0 == *key).count();
-        let no = bodies.iter().position(|b| b.key == *key).map(|i| (of[i] + 1).to_string()).unwrap_or_default();
-        for sh in &info.sheets {
-            paper_rows.push(Row {
-                no: no.clone(),
-                name: sh.name.clone(),
-                size: format!("{}×{}", fmt_mm((sh.length - 1e-6).ceil()), fmt_mm((sh.width - 1e-6).ceil())),
-                qty: (sh.count * sh.strips * same).to_string(),
-            });
+    }
+    if let (Some(b), Some((cols, rows))) = (bom, listed) {
+        if !products.is_empty() {
+            y += 5.;
+        }
+        if both {
+            y = table(&mut d, tx, y, tw, &material_title(b), &cols, &rows);
+            if b.paper_area_m2 > 0. {
+                d.text(tx + tw, y + 4., paper_total(b), 2.7, "end");
+                y += 5.;
+            }
+        } else {
+            d.bold(tx, y + 3.4, "使用資材は 2 枚目の一覧にあります", 3., "start");
+            y += 4.;
+            pages = list_pages(project, opt, b, |i| numbers.line(&b.lines[i]));
         }
     }
-    let note_h = if project.meta.note.is_empty() { 0. } else { 12. };
-    let free = title_top - MARGIN - 24. - note_h - if papers.is_empty() { 0. } else { 20. };
-    let total_rows = ((free / 5.6) as usize).max(4);
-    let paper_max = paper_rows.len().min((total_rows / 2).max(total_rows.saturating_sub(rows.len()))).max(2);
-    let part_max = total_rows.saturating_sub(if papers.is_empty() { 0 } else { paper_max }).max(2);
-    let mut y = table(&mut d, tx, MARGIN + 3., tw, "部品表", ["番", "品名", "寸法 (mm)", "数"], &rows, part_max);
-    if !papers.is_empty() {
-        y = table(&mut d, tx, y + 5., tw, "包紙", ["番", "使う場所", "長さ×幅 (mm)", "枚"], &paper_rows, paper_max);
-        let area: f64 = papers.iter().map(|p| p.1.area_m2).sum();
-        let mass: f64 = papers.iter().map(|p| p.1.mass_kg).sum();
-        d.text(tx + tw, y + 4., format!("合計 {area:.2} m²　約 {mass:.2} kg"), 2.7, "end");
-        y += 5.;
-    }
-    if note_h > 0. {
-        d.bold(tx, y + 5., "備考", 2.7, "start");
-        d.text(tx + 8., y + 5., ellipsis(&project.meta.note.replace('\n', " "), 2.7, tw - 9.), 2.7, "start");
-    }
-    d
+    note(&mut d, project, tx, y, tw);
+    pages.insert(0, d);
+    pages
 }

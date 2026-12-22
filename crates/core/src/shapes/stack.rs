@@ -36,6 +36,9 @@ impl Shape for Stack {
         }
         m
     }
+    fn pieces(&self, p: &Params) -> (u32, String) {
+        (get(p, "count") as u32, format!("{}×{}×{}", fmt_mm(get(p, "width")), fmt_mm(get(p, "depth")), super::thin(get(p, "thickness"))))
+    }
     fn size_text(&self, p: &Params) -> String {
         format!("{}×{}×{} が {}枚", fmt_mm(get(p, "width")), fmt_mm(get(p, "depth")), super::thin(get(p, "thickness")), get(p, "count"))
     }

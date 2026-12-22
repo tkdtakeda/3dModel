@@ -43,6 +43,8 @@ export function wrapPanel(c: Context): Panel {
   const axis = new Segment<Wrap['axis']>('巻く軸の向き', [
     { value: 'auto', label: 'おまかせ' }, { value: 'y', label: '上下' }, { value: 'x', label: '左右' }, { value: 'z', label: '前後' },
   ], (v) => patch({ axis: v }));
+  const paper = (key: 'code' | 'note', label: string): TextField => new TextField(label, (v) => { const w = current(); if (w) patch({ material: { ...w.material, [key]: v } }, key); });
+  const code = paper('code', '品番・資材コード'), note = paper('note', '備考');
   const color = colorPicker((v) => patch({ color: v }));
   const reveal = revealForm(c, current);
   const targets = h('div', { class: 'chips' });
@@ -59,7 +61,7 @@ export function wrapPanel(c: Context): Panel {
   editor.append(
     section('wrap-reveal', '中身を見せる', true, reveal.el),
     section('wrap-main', '巻き方', true, h('div', { class: 'grid2' }, nums.turns.el, nums.overlap.el, nums.fold.el, nums.rollWidth.el), start.el, end.el, bore.el),
-    section('wrap-more', '紙の種類・包む相手', false, h('div', { class: 'grid2' }, nums.thickness.el, nums.gsm.el), axis.el, name.el,
+    section('wrap-more', '紙の種類・包む相手', false, h('div', { class: 'grid2' }, nums.thickness.el, nums.gsm.el), axis.el, name.el, code.el, note.el,
       own, h('label', { class: 'mini' }, '色'), color.el,
       button('この包紙を外す', 'fa-trash-can', () => { const w = current(); if (w) c.actions.removeWrap(w.id); }, 'btn small quiet')),
   );
@@ -112,7 +114,7 @@ export function wrapPanel(c: Context): Panel {
     tabs.replaceChildren(...(tops.length > 1 ? tops.map((x) => h('button', { type: 'button', class: `chip ${w && siblings(c.store.project, w)[0] === x ? 'on' : ''}`, onclick: () => { c.actions.selectedWrap = x.id; refresh(); } }, x.set ? `${x.name} × ${siblings(c.store.project, x).length}` : x.name)) : []));
     editor.hidden = result.hidden = !w;
     if (!w) return;
-    name.set(w.name);
+    name.set(w.name); code.set(w.material.code); note.set(w.material.note);
     (Object.keys(nums) as NumKey[]).forEach((k) => nums[k].set(w[k]));
     axis.set(w.axis);
     color.set(w.color);

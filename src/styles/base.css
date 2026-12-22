@@ -67,5 +67,7 @@ main { display: flex; min-height: 0; }
 @media print {
   body > *:not(.print-page) { display: none !important; }
   html, body { height: auto; overflow: visible; background: none; }
+  .print-page { break-after: page; }
+  .print-page:last-of-type { break-after: auto; }
   .print-page svg { display: block; width: 100%; height: auto; }
 }

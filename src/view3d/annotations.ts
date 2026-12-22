@@ -34,6 +34,11 @@ class Marks {
     this.host.append(el);
     this.labels.push({ at, el });
   }
+  /** 画像に写すための札 */
+  tags(): { at: THREE.Vector3; text: string; color: string }[] {
+    const color = `#${this.lines.material.color.getHexString()}`;
+    return this.labels.map((l) => ({ at: l.at, text: l.el.textContent ?? '', color }));
+  }
   end(): void {
     this.lines.geometry.dispose();
     this.lines.geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(this.pts, 3));
@@ -67,6 +72,8 @@ export class Annotations {
       for (const m of [this.size, this.guide, this.measured, this.draft]) m.place();
     });
   }
+
+  tags(): ReturnType<Marks['tags']> { return [...this.size.tags(), ...this.measured.tags()]; }
 
   private quadrantKey(): string {
     const d = this.stage.camera.position.clone().sub(this.stage.controls.target);

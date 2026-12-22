@@ -1,13 +1,13 @@
 /** Rust 側との窓口。画面のほかの部分は、相手が Tauri かどうかを知らない。 */
 import { invoke } from '@tauri-apps/api/core';
-import type { Project } from './types';
+import type { LibraryItem, Project } from './types';
 
 export class UserError extends Error {
   constructor(message: string, readonly key?: string) { super(message); }
 }
 
 export interface ExportFile {
-  format: 'pdf' | 'png' | 'svg'; name: string; data: string; px: [number, number]; paper: [number, number];
+  format: 'pdf' | 'png' | 'svg' | 'xlsx'; name: string; /** PDF はページごと、それ以外は 1 件 */ data: string[]; px: [number, number]; paper: [number, number];
 }
 
 type Invoke = (cmd: string, args: Record<string, unknown>) => Promise<unknown>;
@@ -42,6 +42,8 @@ export const backend = {
   exportDrawing: (file: ExportFile) => run<string | null>('export_drawing', { file }),
   autosaveWrite: (project: Project) => run<void>('autosave_write', { project }),
   autosaveRead: () => run<Project | null>('autosave_read'),
+  libraryRead: () => run<LibraryItem[]>('library_read'),
+  libraryWrite: (items: LibraryItem[]) => run<void>('library_write', { items }),
 };
 
 /** 連続して呼ばれたとき、実行中の 1 件と最新の 1 件だけを処理する */

@@ -1,5 +1,5 @@
 //! サンプル。乱数は使わず、いつ読み込んでも同じものが出る。
-use crate::model::{Contours, Meta, Part, Project, Reveal, Wrap, FILE_VERSION};
+use crate::model::{Contours, Extra, Material, Meta, Part, Project, Reveal, Wrap, FILE_VERSION};
 use crate::shapes;
 use glam::DQuat;
 use serde::Serialize;
@@ -36,7 +36,7 @@ fn traced(id: &str, name: &str, kind: &str, vals: &[(&str, f64)], pos: [f64; 3],
     let (_, params) = shapes::resolve(kind, &given, &contours).expect("サンプルの寸法は正しいこと");
     Part {
         id: id.into(), name: name.into(), kind: kind.into(), params, contours, pos,
-        rot: DQuat::IDENTITY.to_array(), color: "#9db4c8".into(), rests_on: None, group: None, hidden: false, sample: true,
+        rot: DQuat::IDENTITY.to_array(), color: "#9db4c8".into(), rests_on: None, group: None, hidden: false, sample: true, material: None,
     }
 }
 
@@ -44,12 +44,13 @@ pub fn paper(id: &str, targets: &[&str]) -> Wrap {
     Wrap {
         id: id.into(), name: "包紙".into(), targets: targets.iter().map(|t| t.to_string()).collect(), axis: "auto".into(),
         thickness: 0.2, gsm: 120., overlap: 100., turns: 1., fold: 100., roll_width: 1200.,
-        cover_start: true, cover_end: true, bore: false, color: "#c9a26b".into(), hidden: false, sample: true, set: None, reveal: Reveal::default(),
+        cover_start: true, cover_end: true, bore: false, color: "#c9a26b".into(), hidden: false, sample: true, set: None, reveal: Reveal::default(), material: Material::unit("枚"),
     }
 }
 
 impl Part {
     fn color(mut self, c: &str) -> Self { self.color = c.into(); self }
+    fn used(mut self, code: &str, unit: &str) -> Self { self.material = Some(Material { code: code.into(), ..Material::unit(unit) }); self }
     fn on(mut self, id: &str) -> Self { self.rests_on = Some(id.into()); self }
     fn lay(mut self) -> Self { self.rot = DQuat::from_rotation_x(FRAC_PI_2).to_array(); self }
 }
@@ -57,7 +58,7 @@ impl Part {
 const WOOD: &str = "#d9b27c";
 
 fn coil_pack() -> (Vec<Part>, Vec<Wrap>) {
-    let pallet = part("s-pallet", "パレット", "pallet", &[], [0., 72., 0.]).color(WOOD);
+    let pallet = part("s-pallet", "パレット", "pallet", &[], [0., 72., 0.]).color(WOOD).used("P-1100", "枚");
     let coil = part("s-coil", "コイル", "tube", &[("outer", 1000.), ("inner", 508.), ("height", 600.)], [0., 444., 0.]).on("s-pallet");
     let mut w = paper("s-wrap", &["s-coil"]);
     w.name = "コイルの包紙".into();
@@ -67,7 +68,7 @@ fn coil_pack() -> (Vec<Part>, Vec<Wrap>) {
 
 fn plates() -> (Vec<Part>, Vec<Wrap>) {
     let (h, t, set) = (32., 0.2, "s-set");
-    let mut parts = vec![part("s-pallet", "パレット", "pallet", &[], [0., 72., 0.]).color(WOOD)];
+    let mut parts = vec![part("s-pallet", "パレット", "pallet", &[], [0., 72., 0.]).color(WOOD).used("P-1100", "枚")];
     let mut wraps = vec![];
     for i in 0..6 {
         let id = format!("s-pack{i}");
@@ -91,12 +92,12 @@ fn plates() -> (Vec<Part>, Vec<Wrap>) {
 }
 
 fn coil_side() -> (Vec<Part>, Vec<Wrap>) {
-    let mut parts = vec![part("s-pallet", "パレット", "pallet", &[("width", 1400.), ("depth", 1000.)], [0., 72., 0.]).color(WOOD)];
+    let mut parts = vec![part("s-pallet", "パレット", "pallet", &[("width", 1400.), ("depth", 1000.)], [0., 72., 0.]).color(WOOD).used("P-1410", "枚")];
     let mut wraps = vec![];
     for (i, x) in [-340., 340.].into_iter().enumerate() {
         for (j, dx) in [-160., 160.].into_iter().enumerate() {
             // 直径 640 の円に、中心から 160 ずれた角材の内側の角が当たる高さ
-            parts.push(part(&format!("s-chock{i}{j}"), "まくら木", "box", &[("width", 90.), ("depth", 800.), ("height", 60.)], [x + dx, 174., 0.]).color("#c99d63").on("s-pallet"));
+            parts.push(part(&format!("s-chock{i}{j}"), "まくら木", "box", &[("width", 90.), ("depth", 800.), ("height", 60.)], [x + dx, 174., 0.]).color("#c99d63").used("W-9060", "本").on("s-pallet"));
         }
         let id = format!("s-coil{i}");
         // 内側の角（±115, 高さ 204）に円が接する中心の高さ
@@ -112,7 +113,7 @@ fn coil_side() -> (Vec<Part>, Vec<Wrap>) {
 }
 
 fn cartons() -> (Vec<Part>, Vec<Wrap>) {
-    let mut parts = vec![part("s-pallet", "パレット", "pallet", &[], [0., 72., 0.]).color(WOOD)];
+    let mut parts = vec![part("s-pallet", "パレット", "pallet", &[], [0., 72., 0.]).color(WOOD).used("P-1100", "枚")];
     for layer in 0..2 {
         for (i, (x, z)) in [(-255., -205.), (255., -205.), (-255., 205.), (255., 205.)].into_iter().enumerate() {
             let below = if layer == 0 { "s-pallet".to_string() } else { format!("s-box0{i}") };
@@ -160,6 +161,11 @@ fn traced_parts() -> (Vec<Part>, Vec<Wrap>) {
     )
 }
 
+fn extra(name: &str, size: &str, count: u32, code: &str, unit: &str, note: &str) -> Extra {
+    let material = Material { code: code.into(), unit: unit.into(), note: note.into() };
+    Extra { id: format!("s-{name}"), name: name.into(), size: size.into(), count, material, sample: true }
+}
+
 pub fn build(id: &str) -> Option<Project> {
     let (parts, wraps) = match id {
         "coil-pack" => coil_pack(),
@@ -171,7 +177,12 @@ pub fn build(id: &str) -> Option<Project> {
         _ => return None,
     };
     let title = list().into_iter().find(|s| s.id == id)?.title;
-    Some(Project { version: FILE_VERSION, name: title.into(), meta: Meta::default(), parts, wraps, measures: vec![] })
+    // 図に描かない資材も添えた例
+    let (extras, quantity) = match id {
+        "plates" => (vec![extra("乾燥剤", "", 4, "D-100", "個", ""), extra("角当て（紙）", "50×50×1000", 8, "K-5050", "本", "上下の角"), extra("PPバンド", "幅 15.5", 3, "", "本", "")], 5),
+        _ => (vec![], 1),
+    };
+    Some(Project { version: FILE_VERSION, name: title.into(), meta: Meta::default(), parts, wraps, measures: vec![], extras, quantity })
 }
 
 #[cfg(test)]

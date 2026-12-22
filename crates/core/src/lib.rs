@@ -3,6 +3,8 @@
 //! 画面・ファイル・OS には依存しない。入口は [`api::dispatch`] の 1 つだけで、
 //! デスクトップアプリも確認用ブリッジも同じ入口を使う。
 pub mod api;
+pub mod bom;
+pub mod excel;
 pub mod drawing;
 pub mod mesh;
 pub mod model;

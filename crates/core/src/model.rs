@@ -7,7 +7,8 @@ pub type Params = BTreeMap<String, f64>;
 /// 輪郭。先頭が外形、2 つ目以降は穴。
 pub type Contours = Vec<Vec<[f64; 2]>>;
 
-pub const FILE_VERSION: u32 = 1;
+/// 2：使用資材（material・extras・quantity）を追加
+pub const FILE_VERSION: u32 = 2;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -22,6 +23,56 @@ pub struct Project {
     pub wraps: Vec<Wrap>,
     #[serde(default)]
     pub measures: Vec<Measure>,
+    /// 図に描かない資材（乾燥剤・角当てなど）
+    #[serde(default)]
+    pub extras: Vec<Extra>,
+    /// 梱包数。使用資材の合計に掛ける。
+    #[serde(default = "one")]
+    pub quantity: u32,
+}
+
+fn one() -> u32 {
+    1
+}
+
+/// 使用資材として数えるための情報
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Material {
+    /// 品番・資材コード
+    pub code: String,
+    pub unit: String,
+    pub note: String,
+}
+
+impl Default for Material {
+    fn default() -> Self {
+        Self { code: String::new(), unit: "個".into(), note: String::new() }
+    }
+}
+
+impl Material {
+    pub fn unit(unit: &str) -> Self {
+        Self { unit: unit.into(), ..Self::default() }
+    }
+}
+
+fn sheets() -> Material {
+    Material::unit("枚")
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Extra {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub size: String,
+    pub count: u32,
+    #[serde(default)]
+    pub material: Material,
+    #[serde(default)]
+    pub sample: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -58,6 +109,9 @@ pub struct Part {
     pub hidden: bool,
     #[serde(default)]
     pub sample: bool,
+    /// 使用資材なら、その情報。製品（包む中身）は None。
+    #[serde(default)]
+    pub material: Option<Material>,
 }
 
 fn no_rotation() -> [f64; 4] {
@@ -103,6 +157,8 @@ pub struct Wrap {
     pub set: Option<String>,
     #[serde(default)]
     pub reveal: Reveal,
+    #[serde(default = "sheets")]
+    pub material: Material,
 }
 
 /// 中身の見せ方。紙の必要寸法には影響しない。

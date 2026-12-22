@@ -6,6 +6,7 @@ import './styles/base.css';
 import './styles/components.css';
 import { Actions } from './app/actions';
 import type { Context, Panel } from './app/context';
+import { Library } from './app/library';
 import { backend } from './core/backend';
 import { Store } from './core/store';
 import type { Catalog } from './core/types';
@@ -16,6 +17,7 @@ import { button, h, icon } from './ui/dom';
 import { helpDialog } from './ui/help';
 import { inspector } from './ui/inspector';
 import { listPanel } from './ui/panels/list';
+import { materialsPanel } from './ui/panels/materials';
 import { measurePanel } from './ui/panels/measure';
 import { samplesPanel } from './ui/panels/samples';
 import { shelfPanel } from './ui/panels/shelf';
@@ -46,7 +48,8 @@ async function start(root: HTMLElement): Promise<void> {
   const wraps = new WrapLayer(stage, store);
   const notes = new Annotations(stage, labels, store);
   const interaction = new Interaction(stage, parts, notes, store);
-  const base = { store, catalog, stage, notes, wraps, interaction, toasts };
+  const library = new Library();
+  const base = { library, store, catalog, stage, notes, wraps, interaction, toasts };
   const actions = new Actions(base as Omit<Context, 'actions'>);
   const c: Context = { ...base, actions };
 
@@ -55,7 +58,7 @@ async function start(root: HTMLElement): Promise<void> {
   const top = topbar(c, trace, drawing);
 
   // ── 左のアイコン列とパネル ──
-  const work: Panel[] = [shelfPanel(c), wrapPanel(c), measurePanel(c), listPanel(c)];
+  const work: Panel[] = [shelfPanel(c), wrapPanel(c), measurePanel(c), materialsPanel(c), listPanel(c)];
   const extra: Panel[] = [samplesPanel(c), settingsPanel()];
   const panels = new Map([...work, ...extra].map((p) => [p.id, p]));
   const drawer = h('aside', { class: 'drawer', hidden: true });
@@ -129,6 +132,7 @@ async function start(root: HTMLElement): Promise<void> {
   // 画面の外へ落としたファイルで、アプリ自体が別ページに変わるのを防ぐ
   for (const t of ['dragover', 'drop'] as const) addEventListener(t, (e) => e.preventDefault());
 
+  await library.load().catch((e: Error) => toasts.show('warn', e.message));
   await restore(c, openPanel);
   autosave(c, top.setSaving);
 }

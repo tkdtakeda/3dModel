@@ -64,6 +64,58 @@ export class Stage {
     });
   }
 
+  /**
+   * 今見えている範囲を、指定の大きさの画像にする。縦横比が違っても、見えているものは切れない。
+   * `labels` は 3D の上に重ねる文字札。
+   */
+  capture(w: number, ht: number, labels: { at: THREE.Vector3; text: string; color: string }[]): string {
+    const cam = this.camera.clone();
+    const old = this.renderer.getSize(new THREE.Vector2()), ratio = this.renderer.getPixelRatio();
+    const seen = (old.x - Math.min(SIDE_PX, old.x * 0.35)) / Math.max(old.y, 1);
+    cam.clearViewOffset();
+    cam.aspect = w / ht;
+    cam.fov = THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(cam.fov / 2)) * Math.max(1, seen / cam.aspect)));
+    cam.updateProjectionMatrix();
+    cam.updateMatrixWorld();
+    const out = document.createElement('canvas');
+    [out.width, out.height] = [w, ht];
+    const g = out.getContext('2d')!;
+    g.fillStyle = '#fff';
+    g.fillRect(0, 0, w, ht);
+    const grid = this.grid?.visible;
+    if (this.grid) this.grid.visible = false;
+    try {
+      this.renderer.setPixelRatio(1);
+      this.renderer.setSize(w, ht, false);
+      this.renderer.render(this.scene, cam);
+      g.drawImage(this.renderer.domElement, 0, 0);
+    } finally {
+      if (this.grid) this.grid.visible = grid ?? true;
+      this.renderer.setPixelRatio(ratio);
+      this.renderer.setSize(old.x, old.y);
+      this.render();
+    }
+    const size = w * 0.017;
+    g.font = `700 ${size}px "Yu Gothic UI","Meiryo","Noto Sans CJK JP",sans-serif`;
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    for (const { at, text, color } of labels) {
+      const p = at.clone().project(cam);
+      if (Math.abs(p.z) > 1) continue;
+      const half = g.measureText(text).width / 2 + size * 0.6;
+      const x = Math.min(Math.max(((p.x + 1) / 2) * w, half + 4), w - half - 4), y = ((1 - p.y) / 2) * ht;
+      g.beginPath();
+      g.roundRect(x - half, y - size * 0.85, half * 2, size * 1.7, size);
+      g.fillStyle = '#fff';
+      g.fill();
+      g.strokeStyle = g.fillStyle = color;
+      g.lineWidth = size * 0.07;
+      g.stroke();
+      g.fillText(text, x, y);
+    }
+    return out.toDataURL('image/jpeg', 0.92);
+  }
+
   private resize(): void {
     const { clientWidth: w, clientHeight: ht } = this.host;
     if (!w || !ht) return;

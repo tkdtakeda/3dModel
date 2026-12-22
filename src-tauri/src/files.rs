@@ -76,27 +76,30 @@ pub async fn save_project(app: AppHandle, project: Value, path: Option<String>) 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Export {
-    /// "pdf" | "png" | "svg"
+    /// "pdf" | "png" | "svg" | "xlsx"
     format: String,
     name: String,
-    /// pdf は JPEG 画像、それ以外は中身そのもの
-    data: String,
+    /// pdf はページごとの JPEG 画像、それ以外は中身そのもの（1 件）
+    data: Vec<String>,
     px: (u32, u32),
     paper: (f64, f64),
 }
 
 #[tauri::command]
 pub async fn export_drawing(app: AppHandle, file: Export) -> Res<Option<String>> {
-    let raw = STANDARD.decode(&file.data).map_err(|e| UserError::new(format!("図面の画像を作れませんでした（{e}）")))?;
+    let mut raw = file.data.iter().map(|d| STANDARD.decode(d)).collect::<Result<Vec<_>, _>>().map_err(|e| UserError::new(format!("保存する中身を作れませんでした（{e}）")))?;
+    if raw.is_empty() {
+        return Err(UserError::new("保存する中身がありません"));
+    }
     let bytes = match file.format.as_str() {
-        "pdf" => pdf::from_jpeg(&raw, file.px, file.paper),
-        "png" | "svg" => raw,
+        "pdf" => pdf::from_jpegs(&raw, file.px, file.paper),
+        "png" | "svg" | "xlsx" => raw.swap_remove(0),
         f => return Err(UserError::new(format!("保存できない形式です：{f}"))),
     };
     let Some(f) = app
         .dialog()
         .file()
-        .set_title("図面を保存")
+        .set_title(if file.format == "xlsx" { "一覧を保存" } else { "図面を保存" })
         .set_file_name(file_name(&file.name, &file.format))
         .add_filter(file.format.to_uppercase(), &[file.format.as_str()])
         .blocking_save_file()
@@ -108,25 +111,50 @@ pub async fn export_drawing(app: AppHandle, file: Export) -> Res<Option<String>>
     Ok(Some(path.to_string_lossy().into()))
 }
 
-fn autosave_path(app: &AppHandle) -> Res<PathBuf> {
+fn data_file(app: &AppHandle, name: &str) -> Res<PathBuf> {
     let dir = app.path().app_data_dir().map_err(|e| UserError::new(e.to_string()))?;
-    std::fs::create_dir_all(&dir).map_err(|e| fail("自動保存の場所を作れませんでした", &dir, e))?;
-    Ok(dir.join("autosave.json"))
+    std::fs::create_dir_all(&dir).map_err(|e| fail("アプリの保存場所を作れませんでした", &dir, e))?;
+    Ok(dir.join(name))
 }
 
 #[tauri::command]
 pub async fn autosave_write(app: AppHandle, project: Value) -> Res<()> {
-    write_safely(&autosave_path(&app)?, project.to_string().as_bytes())
+    write_safely(&data_file(&app, "autosave.json")?, project.to_string().as_bytes())
 }
 
 #[tauri::command]
 pub async fn autosave_read(app: AppHandle) -> Res<Option<Value>> {
-    let path = autosave_path(&app)?;
+    let path = data_file(&app, "autosave.json")?;
     if !path.exists() {
         return Ok(None);
     }
     let text = std::fs::read_to_string(&path).map_err(|e| fail("前回の内容を読めませんでした", &path, e))?;
     parse(&text).map(Some)
+}
+
+/// 登録した資材。どのファイルを開いていても使えるよう、アプリの専用フォルダーに置く。
+#[tauri::command]
+pub async fn library_write(app: AppHandle, items: Vec<Value>) -> Res<()> {
+    let text = serde_json::to_string_pretty(&items).map_err(|e| UserError::new(e.to_string()))?;
+    write_safely(&data_file(&app, "materials.json")?, text.as_bytes())
+}
+
+#[tauri::command]
+pub async fn library_read(app: AppHandle) -> Res<Vec<Value>> {
+    read_library(&data_file(&app, "materials.json")?)
+}
+
+fn read_library(path: &Path) -> Res<Vec<Value>> {
+    if !path.exists() {
+        return Ok(vec![]);
+    }
+    let text = std::fs::read_to_string(path).map_err(|e| fail("登録した資材を読めませんでした", path, e))?;
+    serde_json::from_str(&text).or_else(|_| {
+        // 次の登録で上書きして失わないよう、壊れたファイルは別名で残す
+        let kept = path.with_extension("broken.json");
+        std::fs::rename(path, &kept).map_err(|e| fail("壊れたファイルを移せませんでした", path, e))?;
+        Err(UserError::new(format!("登録した資材のファイルが壊れていました。{} に残しています", kept.display())))
+    })
 }
 
 #[cfg(test)]
@@ -145,5 +173,31 @@ mod tests {
         assert_eq!(parse(&p.to_string()).unwrap()["parts"].as_array().unwrap().len(), 2);
         assert!(parse("{}").is_err());
         assert!(parse("abc").is_err());
+    }
+
+    #[test]
+    fn broken_library_is_kept_aside() {
+        let dir = std::env::temp_dir().join(format!("tsumiki-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("materials.json");
+        assert!(read_library(&path).unwrap().is_empty());
+        std::fs::write(&path, "[{\"name\":\"松板\"}]").unwrap();
+        assert_eq!(read_library(&path).unwrap()[0]["name"], "松板");
+        std::fs::write(&path, "[{").unwrap();
+        assert!(read_library(&path).is_err());
+        assert_eq!(std::fs::read_to_string(dir.join("materials.broken.json")).unwrap(), "[{");
+        assert!(read_library(&path).unwrap().is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn version_1_files_get_material_marks() {
+        let mut p = api::dispatch("sample", Value::from("coil-side")).unwrap();
+        p["version"] = 1.into();
+        for q in p["parts"].as_array_mut().unwrap() { q.as_object_mut().unwrap().remove("material"); }
+        let p = parse(&p.to_string()).unwrap();
+        let marked: Vec<_> = p["parts"].as_array().unwrap().iter().filter(|q| !q["material"].is_null()).map(|q| q["name"].as_str().unwrap()).collect();
+        assert_eq!(marked, ["パレット", "まくら木", "まくら木", "まくら木", "まくら木"]);
+        assert_eq!((p["quantity"].as_u64(), p["version"].as_u64()), (Some(1), Some(2)));
     }
 }

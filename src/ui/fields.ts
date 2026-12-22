@@ -116,7 +116,9 @@ export class TextField {
     this.input.addEventListener('blur', done);
     this.input.addEventListener('input', () => { changed = true; onInput(this.input.value); });
   }
-  set(v: string): void { if (document.activeElement !== this.input) this.input.value = v; }
+  /** 外からの変更を映す。入力中の欄には、`force` のときだけ触る。 */
+  set(v: string, force = false): void { if (force || document.activeElement !== this.input) this.input.value = v; }
+  focus(): void { this.input.focus(); }
 }
 
 export class Toggle {

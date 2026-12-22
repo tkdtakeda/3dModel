@@ -8,15 +8,18 @@ pub enum Item {
     Text { x: f64, y: f64, s: String, size: f64, anchor: &'static str, bold: bool, rot: f64 },
     Circle { x: f64, y: f64, r: f64, c: &'static str },
     Arrow { p: [f64; 6] },
+    /// 3D 画面の画像を入れる場所
+    Image { x: f64, y: f64, w: f64, h: f64 },
 }
 
+/// 紙 1 枚
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Drawing {
     pub width: f64,
     pub height: f64,
-    pub scale_text: String,
     pub items: Vec<Item>,
+    #[serde(skip)]
     pub warnings: Vec<String>,
 }
 
@@ -39,6 +42,9 @@ pub fn ellipsis(s: &str, size: f64, width: f64) -> String {
 }
 
 impl Drawing {
+    pub fn new(width: f64, height: f64) -> Self {
+        Self { width, height, items: vec![], warnings: vec![] }
+    }
     pub fn line(&mut self, c: &'static str, x1: f64, y1: f64, x2: f64, y2: f64) {
         self.items.push(Item::Line { c, p: [x1, y1, x2, y2] });
     }
@@ -79,6 +85,7 @@ impl Drawing {
                 Item::Text { x, y, .. } => vec![(*x, *y)],
                 Item::Circle { x, y, r, .. } => vec![(x - r, y - r), (x + r, y + r)],
                 Item::Arrow { p } => vec![(p[0], p[1])],
+                Item::Image { x, y, w, h } => vec![(*x, *y), (x + w, y + h)],
             })
             .collect()
     }

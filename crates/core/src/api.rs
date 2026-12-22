@@ -1,6 +1,7 @@
 //! 画面からの唯一の入口。命令の名前と JSON を受け取り、JSON を返す。
 use crate::model::{Contours, Params, Part, Project, Res, UserError, Wrap};
-use crate::{drawing, outline, samples, shapes, wrap};
+use crate::{bom, drawing, excel, outline, samples, shapes, wrap};
+use base64::Engine;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -29,6 +30,11 @@ struct WrapArg {
     wrap: Wrap,
 }
 #[derive(Deserialize)]
+struct ExcelArg {
+    project: Project,
+    date: String,
+}
+#[derive(Deserialize)]
 struct DrawingArg {
     project: Project,
     options: drawing::Options,
@@ -40,6 +46,17 @@ fn catalog() -> Res<Value> {
         .map(|s| json!({ "kind": s.kind(), "label": s.label(), "icon": s.icon(), "params": s.params() }))
         .collect();
     Ok(json!({ "kinds": kinds, "presets": shapes::presets(), "samples": samples::list() }))
+}
+
+/// 前の版のファイルを今の形にそろえる。版 1 では、敷くもの（パレット・角材）に資材の印がなかった。
+fn upgrade(p: &mut Project) {
+    if p.version < 2 {
+        let known = shapes::presets();
+        for q in &mut p.parts {
+            q.material = known.iter().find(|s| s.kind == q.kind && (s.kind == "pallet" || s.color == q.color)).and_then(|s| s.material.clone());
+        }
+    }
+    p.version = crate::model::FILE_VERSION;
 }
 
 pub fn dispatch(cmd: &str, payload: Value) -> Res<Value> {
@@ -59,6 +76,12 @@ pub fn dispatch(cmd: &str, payload: Value) -> Res<Value> {
             let a: DrawingArg = arg(payload)?;
             ret(drawing::make(&a.project, &a.options)?)
         }
+        "materials" => ret(bom::list(&arg(payload)?)?),
+        "materials_xlsx" => {
+            let a: ExcelArg = arg(payload)?;
+            let book = excel::materials(&a.project, &bom::list(&a.project)?, &a.date)?;
+            ret(base64::engine::general_purpose::STANDARD.encode(book))
+        }
         "check_outline" => {
             outline::check(&arg(payload)?)?;
             Ok(Value::Null)
@@ -68,13 +91,14 @@ pub fn dispatch(cmd: &str, payload: Value) -> Res<Value> {
             ret(samples::build(&id).ok_or_else(|| UserError::new("そのサンプルはありません"))?)
         }
         "validate" => {
-            let p: Project = arg(payload)?;
+            let mut p: Project = arg(payload)?;
             if p.version > crate::model::FILE_VERSION {
                 return Err(UserError::new("新しい版のつみき3Dで保存されたファイルです。アプリを更新してください"));
             }
             for part in &p.parts {
                 shapes::part_mesh(part)?;
             }
+            upgrade(&mut p);
             ret(p)
         }
         _ => Err(UserError::new(format!("知らない命令です：{cmd}"))),
