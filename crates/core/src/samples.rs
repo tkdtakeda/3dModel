@@ -1,5 +1,5 @@
 //! サンプル。乱数は使わず、いつ読み込んでも同じものが出る。
-use crate::model::{Contours, Meta, Part, Project, Wrap, FILE_VERSION};
+use crate::model::{Contours, Meta, Part, Project, Reveal, Wrap, FILE_VERSION};
 use crate::shapes;
 use glam::DQuat;
 use serde::Serialize;
@@ -18,6 +18,7 @@ pub fn list() -> Vec<SampleInfo> {
     let s = |id, purpose, title, summary, icon| SampleInfo { id, purpose, title, summary, icon };
     vec![
         s("coil-pack", "包装を試す", "コイルをパレットに載せて包装", "穴が上向き・内側も包む", "fa-compact-disc"),
+        s("plates", "包装を試す", "板 60 枚を 10 枚ずつ包み、全体も包む", "二重の包装・中身を見せた姿", "fa-layer-group"),
         s("coil-side", "包装を試す", "横向きコイル 2 個と、まくら木", "穴が横向き・1 個ずつ包む", "fa-ring"),
         s("cartons", "まとめて包む", "段ボール 8 箱をまとめ包み", "2 段積み・上だけ当て紙", "fa-boxes-stacked"),
         s("shapes", "形と図面を試す", "基本の形を並べた見本", "円柱・角柱・円すい・球", "fa-shapes"),
@@ -43,7 +44,7 @@ pub fn paper(id: &str, targets: &[&str]) -> Wrap {
     Wrap {
         id: id.into(), name: "包紙".into(), targets: targets.iter().map(|t| t.to_string()).collect(), axis: "auto".into(),
         thickness: 0.2, gsm: 120., overlap: 100., turns: 1., fold: 100., roll_width: 1200.,
-        cover_start: true, cover_end: true, bore: false, color: "#c9a26b".into(), hidden: false, sample: true,
+        cover_start: true, cover_end: true, bore: false, color: "#c9a26b".into(), hidden: false, sample: true, set: None, reveal: Reveal::default(),
     }
 }
 
@@ -62,6 +63,31 @@ fn coil_pack() -> (Vec<Part>, Vec<Wrap>) {
     w.name = "コイルの包紙".into();
     w.bore = true;
     (vec![pallet, coil], vec![w])
+}
+
+fn plates() -> (Vec<Part>, Vec<Wrap>) {
+    let (h, t, set) = (32., 0.2, "s-set");
+    let mut parts = vec![part("s-pallet", "パレット", "pallet", &[], [0., 72., 0.]).color(WOOD)];
+    let mut wraps = vec![];
+    for i in 0..6 {
+        let id = format!("s-pack{i}");
+        let below = if i == 0 { "s-pallet".to_string() } else { format!("s-pack{}", i - 1) };
+        // 包みどうしの間には、上下の当て紙が 1 枚ずつ入る
+        let y = 144. + h / 2. + (h + t * 2.) * i as f64;
+        let mut p = part(&id, "板", "stack", &[("width", 1000.), ("depth", 800.), ("thickness", 3.2), ("count", 10.)], [0., y, 0.]).color("#b4c3d0").on(&below);
+        p.group = Some(set.into());
+        parts.push(p);
+        let mut w = paper(&format!("s-inner{i}"), &[&id]);
+        (w.name, w.set, w.fold, w.color) = ("小分けの包紙".into(), Some(set.into()), 50., "#dcc9a3".into());
+        wraps.push(w);
+    }
+    wraps[5].reveal = Reveal { mode: "peel".into(), amount: 0.45, ..Reveal::default() };
+    let ids: Vec<String> = wraps.iter().map(|w| w.id.clone()).collect();
+    let mut outer = paper("s-outer", &ids.iter().map(|s| s.as_str()).collect::<Vec<_>>());
+    (outer.name, outer.color) = ("全体の包紙".into(), "#b98d55".into());
+    outer.reveal = Reveal { mode: "corner".into(), amount: 0.65, ..Reveal::default() };
+    wraps.push(outer);
+    (parts, wraps)
 }
 
 fn coil_side() -> (Vec<Part>, Vec<Wrap>) {
@@ -137,6 +163,7 @@ fn traced_parts() -> (Vec<Part>, Vec<Wrap>) {
 pub fn build(id: &str) -> Option<Project> {
     let (parts, wraps) = match id {
         "coil-pack" => coil_pack(),
+        "plates" => plates(),
         "coil-side" => coil_side(),
         "cartons" => cartons(),
         "shapes" => basics(),
@@ -158,7 +185,7 @@ mod tests {
             let low = p.parts.iter().map(|q| shapes::part_mesh(q).unwrap().bounds().0.y).fold(f64::INFINITY, f64::min);
             assert!(low.abs() < 1e-6, "{} の底が床にない: {low}", s.id);
             for w in &p.wraps {
-                crate::wrap::wrap(&p.parts, w).unwrap();
+                crate::wrap::wrap(&p.parts, &p.wraps, w).unwrap();
             }
             let part_ids: Vec<_> = p.parts.iter().map(|q| &q.id).collect();
             assert!(p.parts.iter().filter_map(|q| q.rests_on.as_ref()).all(|r| part_ids.contains(&r)));

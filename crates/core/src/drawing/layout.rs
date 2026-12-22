@@ -5,6 +5,7 @@ use super::sheet::{ellipsis, text_width, Drawing, Item};
 use super::{Body, Options};
 use crate::mesh::{bounds_of, Mesh};
 use crate::model::{fmt_mm, Project};
+use crate::shapes;
 use crate::wrap::WrapInfo;
 use glam::DVec3;
 
@@ -19,6 +20,7 @@ const PAD_RIGHT: f64 = 10.;
 const PAD_BOTTOM: f64 = 26.;
 const CAPTION: f64 = 5.;
 const ISO_MIN: f64 = 42.;
+const LINE_PITCH: f64 = 0.9;
 const SCALES: [f64; 18] = [5., 2., 1., 0.5, 0.4, 1. / 3., 0.25, 0.2, 0.1, 1. / 15., 0.05, 0.04, 1. / 30., 0.025, 0.02, 0.01, 0.005, 0.002];
 
 fn scale_text(s: f64) -> String {
@@ -348,9 +350,22 @@ pub fn compose(project: &Project, opt: &Options, bodies: &[Body], papers: &[(Str
     let pt = place(top, tb, x0, pf.top() - gap_y);
 
     d.rect("frame", MARGIN, MARGIN, width - MARGIN * 2., height - MARGIN * 2.);
+    // 重ねた板の線は、紙の上で読める間隔まで間引く
+    let detail = |scale: f64, opened: bool| -> Vec<Mesh> {
+        bodies
+            .iter()
+            .map(|b| match (b.part, &b.opened) {
+                (Some(i), _) => shapes::part_mesh_at(&project.parts[i], LINE_PITCH / scale).unwrap_or_else(|_| b.mesh.clone()),
+                (None, Some(p)) if opened => p.solid.clone(),
+                _ => b.mesh.clone(),
+            })
+            .collect()
+    };
+    let flat = detail(s, false);
+    let flat: Vec<&Mesh> = flat.iter().collect();
     let mut done = vec![];
     for (i, (p, name)) in [(&pf, "正面図"), (&pt, "平面図（上から）"), (&ps, "右側面図")].into_iter().enumerate() {
-        let lines = Scene::new(&meshes, p.view).lines();
+        let lines = Scene::new(&flat, p.view).lines();
         draw_lines(&mut d, p, &lines, opt.hidden_lines);
         draw_callouts(&mut d, p, &calls[i]);
         draw_measures(&mut d, p, &measured(project, p.view), &mut done);
@@ -360,7 +375,7 @@ pub fn compose(project: &Project, opt: &Options, bodies: &[Body], papers: &[(Str
     // ── 寸法 ──（同じ寸法を 2 か所に書かない：幅と高さは正面図、奥行は右側面図）
     let mut crowded = false;
     let mut chain = |d: &mut Drawing, p: &Placed, coord: fn(DVec3) -> f64| {
-        let (mut m, many) = breaks(bodies, coord);
+        let (mut m, many) = breaks(project, bodies, coord);
         crowded |= many;
         if std::ptr::eq(p, &ps) {
             m = m.iter().rev().map(|z| -z).collect();
@@ -375,7 +390,7 @@ pub fn compose(project: &Project, opt: &Options, bodies: &[Body], papers: &[(Str
     };
     chain(&mut d, &pf, |v| v.x);
     chain(&mut d, &ps, |v| v.z);
-    let (m, many) = breaks(bodies, |v| v.y);
+    let (m, many) = breaks(project, bodies, |v| v.y);
     crowded |= many;
     let (near, far) = (pf.right() + 5., pf.right() + 18.);
     if m.len() > 2 {
@@ -392,7 +407,11 @@ pub fn compose(project: &Project, opt: &Options, bodies: &[Body], papers: &[(Str
 
     // ── 立体図 ──
     let iso = View::iso();
-    let ib = view_bounds(&meshes, iso);
+    let revealed = bodies.iter().any(|b| b.opened.is_some());
+    let solid: Vec<&Mesh> = bodies.iter().map(|b| b.opened.as_ref().map_or(&b.mesh, |p| &p.solid)).collect();
+    let clear: Vec<&Mesh> = bodies.iter().filter_map(|b| b.opened.as_ref()).map(|p| &p.clear).filter(|m| !m.pos.is_empty()).collect();
+    let everything: Vec<&Mesh> = solid.iter().chain(&clear).copied().filter(|m| !m.pos.is_empty()).collect();
+    let ib = view_bounds(&everything, iso);
     let (ix0, ix1) = (pt.right() + 14., MARGIN + area_w - 9.);
     let (iy0, iy1) = (MARGIN + CAPTION + 4., pf.top() - above(2) - 4.);
     let is = ((ix1 - ix0) / (ib.1.x - ib.0.x)).min((iy1 - iy0) / (ib.1.y - ib.0.y));
@@ -401,9 +420,14 @@ pub fn compose(project: &Project, opt: &Options, bodies: &[Body], papers: &[(Str
         x: ix0 + ((ix1 - ix0) - (ib.1.x - ib.0.x) * is) / 2.,
         y: iy1 - ((iy1 - iy0) - (ib.1.y - ib.0.y) * is) / 2.,
     };
-    let scene = Scene::new(&meshes, iso);
+    let opened = detail(is, true);
+    let scene = Scene::new(&opened.iter().collect::<Vec<_>>(), iso);
     draw_lines(&mut d, &pi, &scene.lines(), false);
-    d.text(ix0, MARGIN + CAPTION, "立体図（尺度なし）", 2.8, "start");
+    // 透かした紙は、中身を隠さない細い点線で示す
+    for l in scene.overlay(&clear) {
+        d.line("hidden", pi.px(l[0]), pi.py(l[1]), pi.px(l[2]), pi.py(l[3]));
+    }
+    d.text(ix0, MARGIN + CAPTION, if revealed { "立体図（尺度なし・中身を見せた姿）" } else { "立体図（尺度なし）" }, 2.8, "start");
     let (rows, of) = numbering(bodies);
     balloons(&mut d, &pi, &scene, &of, (iy0, iy1));
 
@@ -413,14 +437,20 @@ pub fn compose(project: &Project, opt: &Options, bodies: &[Body], papers: &[(Str
     let (tx, tw) = (cx + 3., col - 6.);
     let title_top = title_block(&mut d, project, opt, cx, height - MARGIN, col);
     let mut paper_rows = vec![];
-    for (name, info) in papers {
-        let no = rows.iter().find(|r| r.name == *name).map(|r| r.no.clone()).unwrap_or_default();
+    let mut listed: Vec<&str> = vec![];
+    for (key, info) in papers {
+        if listed.contains(&key.as_str()) {
+            continue;
+        }
+        listed.push(key);
+        let same = papers.iter().filter(|p| p.0 == *key).count();
+        let no = bodies.iter().position(|b| b.key == *key).map(|i| (of[i] + 1).to_string()).unwrap_or_default();
         for sh in &info.sheets {
             paper_rows.push(Row {
                 no: no.clone(),
                 name: sh.name.clone(),
-                size: format!("{}×{}", fmt_mm(sh.length.ceil()), fmt_mm(sh.width.ceil())),
-                qty: (sh.count * sh.strips).to_string(),
+                size: format!("{}×{}", fmt_mm((sh.length - 1e-6).ceil()), fmt_mm((sh.width - 1e-6).ceil())),
+                qty: (sh.count * sh.strips * same).to_string(),
             });
         }
     }

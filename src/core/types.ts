@@ -12,10 +12,22 @@ export interface Part {
   hidden: boolean; sample: boolean;
 }
 export interface Wrap {
-  id: string; name: string; targets: string[]; axis: 'auto' | 'x' | 'y' | 'z';
+  id: string; name: string;
+  /** 包む相手。部品か、別の包紙 */
+  targets: string[];
+  axis: 'auto' | 'x' | 'y' | 'z';
   thickness: number; gsm: number; overlap: number; turns: number; fold: number; rollWidth: number;
   coverStart: boolean; coverEnd: boolean; bore: boolean;
   color: string; hidden: boolean; sample: boolean;
+  /** 小分け包みのひとそろい（部品の group と同じ値） */
+  set: string | null;
+  reveal: Reveal;
+}
+export type FaceState = 'show' | 'clear' | 'off';
+/** 中身の見せ方。紙の必要寸法には影響しない。 */
+export interface Reveal {
+  mode: 'none' | 'corner' | 'faces' | 'peel' | 'lift'; amount: number;
+  corner: 'front-right' | 'front-left' | 'back-right' | 'back-left'; faces: Record<string, FaceState>;
 }
 export interface Measure { id: string; a: Vec3; b: Vec3; sample: boolean }
 export interface Project {
@@ -40,6 +52,7 @@ export interface Sheet { name: string; length: number; width: number; count: num
 export interface WrapInfo {
   axis: 'x' | 'y' | 'z'; endLabels: [string, string]; boreReason: string | null;
   sheets: Sheet[]; areaM2: number; rollLengthM: number; massKg: number; warnings: string[];
+  faces: string[]; revealBlocked: boolean;
 }
 
 export type DrawItem =
@@ -48,7 +61,7 @@ export type DrawItem =
   | { t: 'circle'; x: number; y: number; r: number; c: string }
   | { t: 'arrow'; p: [number, number, number, number, number, number] };
 export interface Drawing { width: number; height: number; scaleText: string; items: DrawItem[]; warnings: string[] }
-export interface DrawingOptions { paper: 'A4' | 'A3'; showWrap: boolean; hiddenLines: boolean; date: string }
+export interface DrawingOptions { paper: 'A4' | 'A3'; showWrap: boolean; hiddenLines: boolean; reveal: boolean; date: string }
 
 export const FILE_VERSION = 1;
 export const emptyProject = (): Project => ({

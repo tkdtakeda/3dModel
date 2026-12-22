@@ -17,6 +17,9 @@ pub struct Options {
     pub paper: String,
     pub show_wrap: bool,
     pub hidden_lines: bool,
+    /// 立体図で中身を見せる
+    #[serde(default)]
+    pub reveal: bool,
     pub date: String,
 }
 
@@ -27,6 +30,8 @@ pub struct Body {
     /// 同じものをまとめるための印
     pub key: String,
     pub mesh: Mesh,
+    /// 立体図だけで使う、中身を見せた紙
+    pub opened: Option<wrap::Paper>,
     /// 部品番号ごとの部品。包紙は None。
     pub part: Option<usize>,
 }
@@ -48,6 +53,7 @@ pub fn make(project: &Project, opt: &Options) -> Res<Drawing> {
             name: p.name.clone(),
             size,
             mesh: shapes::part_mesh(p)?,
+            opened: None,
             part: Some(i),
         });
     }
@@ -56,14 +62,19 @@ pub fn make(project: &Project, opt: &Options) -> Res<Drawing> {
     }
     let mut papers = vec![];
     if opt.show_wrap {
+        let visible: Vec<_> = project.parts.iter().filter(|p| !p.hidden).cloned().collect();
         for w in project.wraps.iter().filter(|w| !w.hidden) {
-            let visible: Vec<_> = project.parts.iter().filter(|p| !p.hidden).cloned().collect();
-            if !visible.iter().any(|p| w.targets.contains(&p.id)) {
+            // 中身がすべて非表示の包紙は描かない
+            if !wrap::has_contents(&visible, &project.wraps, w) {
                 continue;
             }
-            let r = wrap::wrap(&visible, w)?;
-            bodies.push(Body { key: w.id.clone(), name: w.name.clone(), size: String::new(), mesh: r.mesh, part: None });
-            papers.push((w.name.clone(), r.info));
+            let r = wrap::wrap(&visible, &project.wraps, w)?;
+            // 小分けの包紙は、同じ寸法のものを 1 行にまとめる
+            let sizes: Vec<String> = r.info.sheets.iter().map(|s| format!("{:.1}x{:.1}", s.length, s.width)).collect();
+            let key = format!("{}|{}", w.set.as_ref().unwrap_or(&w.id), sizes.join(","));
+            let opened = (opt.reveal && w.reveal.mode != "none" && !r.info.reveal_blocked).then_some(r.paper);
+            bodies.push(Body { key: key.clone(), name: w.name.clone(), size: String::new(), mesh: r.plain, opened, part: None });
+            papers.push((key, r.info));
         }
     }
     Ok(layout::compose(project, opt, &bodies, &papers))
@@ -75,7 +86,7 @@ mod tests {
     use crate::samples;
 
     fn opt(show_wrap: bool, paper: &str) -> Options {
-        Options { paper: paper.into(), show_wrap, hidden_lines: true, date: "2026-01-01".into() }
+        Options { paper: paper.into(), show_wrap, reveal: true, hidden_lines: true, date: "2026-01-01".into() }
     }
 
     #[test]

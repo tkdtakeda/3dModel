@@ -51,14 +51,22 @@ const tests = {
     await page.waitForSelector('.inspector [data-key=inner].bad');
     assert.match(await f('inner').innerText(), /内径は外径（400）より小さく/);
     near(by(await a.state(), 'コイル').params.outer, 1000);
-    await page.keyboard.type('200'); await page.keyboard.press('Enter'); await a.settle();
+    await page.keyboard.type('200'); await page.keyboard.press('Enter');
     let p = by(await a.state(), 'コイル');
+    for (let i = 0; i < 50 && p.params.inner !== 200; i++) { await page.waitForTimeout(100); p = by(await a.state(), 'コイル'); }
     assert.deepEqual([p.params.outer, p.params.inner], [400, 200], '両方そろって反映');
     assert.equal(await page.locator('.inspector .field.bad').count(), 0);
     await page.keyboard.press('Escape');
     await page.keyboard.press('Control+z');
     p = by(await a.state(), 'コイル');
     assert.deepEqual([p.params.outer, p.params.inner], [1000, 508]);
+    // 1 文字ずつゆっくり打っても、元に戻すのは 1 回
+    await f('height').locator('input').click();
+    for (const k of '345') { await page.keyboard.press(k); await page.waitForTimeout(250); }
+    await page.keyboard.press('Escape');
+    assert.equal(by(await a.state(), 'コイル').params.height, 345);
+    await page.keyboard.press('Control+z');
+    assert.equal(by(await a.state(), 'コイル').params.height, 600);
     await f('outer').locator('input').fill('abc');
     assert.match(await f('outer').innerText(), /数字で/);
   },
@@ -95,7 +103,7 @@ const tests = {
     const { page } = a;
     await a.preset('cylinder');
     await a.panel('samples');
-    for (const id of ['coil-side', 'cartons', 'shapes', 'traced', 'coil-pack']) { await page.click(`[data-sample=${id}]`); await page.waitForTimeout(150); }
+    for (const id of ['plates', 'coil-side', 'cartons', 'shapes', 'traced', 'coil-pack']) { await page.click(`[data-sample=${id}]`); await page.waitForTimeout(150); }
     let s = await a.state();
     assert.equal(s.parts.length, 3, '入れ替わる'); assert.equal(s.wraps.length, 1);
     await page.click('button:has-text("件だけを消す")');
@@ -191,7 +199,7 @@ const tests = {
     await page.keyboard.press('Delete');
     assert.equal((await a.state()).parts.length, 0);
     await page.keyboard.press('Control+z');
-    await page.waitForTimeout(1000);
+    for (let i = 0; i < 50 && a.log.autosave?.parts.length !== 2; i++) await page.waitForTimeout(100);
     assert.equal(a.log.autosave.parts.length, 2, '自動保存');
   },
   async 'パレットを外すと上の物は床へ、上に載せる操作'(a) {
@@ -204,6 +212,105 @@ const tests = {
     near(by(s, 'コイル').pos[1], 500, 0.5, '床へ');
     await page.keyboard.press('Control+z');
     assert.equal((await a.state()).parts.length, 2);
+  },
+  async '小分け：束を分けて包む→分け直す→全体を包む→紙を外す'(a) {
+    const { page } = a;
+    await a.preset('pallet'); await a.preset('stack');
+    await a.field('count', 55); await a.field('thickness', 0.35);
+    assert.equal(await page.locator('.inspector [data-key=thickness] input').inputValue(), '0.35', '薄い板の厚みを丸めない');
+    await a.field('thickness', 2);
+    assert.match(await page.innerText('.inspector'), /10 枚 × 5 包み ＋ 端数 5 枚/);
+    await page.click('button:has-text("分けて包む")');
+    await page.waitForSelector('.inspector [data-key=per]:visible');
+    let s = await a.state();
+    const packs = () => s.parts.filter((p) => p.kind === 'stack');
+    assert.deepEqual(packs().map((p) => p.params.count), [10, 10, 10, 10, 10, 5]);
+    near(packs()[0].pos[1], 144 + 10); near(packs()[1].pos[1], 144 + 20 + 0.4 + 10, 1e-6, '間に紙 2 枚');
+    near(packs()[5].pos[1], 144 + 5 * 20.4 + 5, 1e-6);
+    await a.field('per', 10); await a.settle();
+    // 分け直す。続けて入れても、選択と入力が途切れない
+    await a.field('total', 60); await a.field('per', 20); await a.settle();
+    s = await a.state();
+    assert.deepEqual(packs().map((p) => p.params.count), [20, 20, 20]);
+    assert.equal(s.wraps.length, 3);
+    await page.keyboard.press('Escape'); await page.keyboard.press('Escape');
+    assert.match(await a.cta().innerText(), /全体を包む/);
+    await a.cta().click();
+    await page.waitForFunction(() => document.querySelector('.result .sheet'));
+    s = await a.state();
+    const outer = s.wraps.find((w) => !w.set);
+    assert.deepEqual([...outer.targets].sort(), s.wraps.filter((w) => w.set).map((w) => w.id).sort());
+    // 高さ 40×3 ＋ 紙 0.2×6 ＋ 折り込み 200 = 321.2 → 322
+    await page.waitForFunction(() => /× 322/.test(document.querySelector('.result').innerText));
+    await a.panel('wrap'); await a.panel('wrap');
+    // 小分けの紙を厚くすると、包みの位置と全体の紙も変わる
+    await page.click('.drawer .chip:has-text("小分け")');
+    assert.match(await page.innerText('.result'), /20 枚の包み × 3/);
+    await page.click('.drawer summary:has-text("紙の種類")');
+    await a.field('thickness', 1); await a.settle();
+    s = await a.state();
+    near(packs()[1].pos[1] - packs()[0].pos[1], 42, 1e-6);
+    await page.click('.drawer .chip:has-text("全体")');
+    await page.waitForFunction(() => /× 326/.test(document.querySelector('.result').innerText));
+    // 複製すると、紙も一緒に写る
+    await a.panel('list');
+    await page.click('.drawer .row-main:has-text("板の束")');
+    await page.keyboard.press('Control+d'); await a.settle();
+    s = await a.state();
+    assert.equal(s.wraps.length, 8); assert.equal(new Set(s.wraps.map((w) => w.id)).size, 8);
+    await page.keyboard.press('Control+z');
+    // 小分けの紙だけを外すと、全体の紙は中身を直接包む
+    await page.click('.drawer .row-main:has-text("小分けの包紙")');
+    await page.click('button:has-text("この包紙を外す")');
+    s = await a.state();
+    assert.equal(s.wraps.length, 1);
+    assert.deepEqual([...s.wraps[0].targets].sort(), packs().map((p) => p.id).sort());
+    near(packs()[1].pos[1] - packs()[0].pos[1], 40, 1e-6, '紙がなくなった分、詰まる');
+  },
+  async '中身を見せる：各方法・外側が閉じているときの案内・図面'(a) {
+    const { page } = a;
+    await a.panel('samples'); await page.click('[data-sample=plates]'); await a.settle();
+    const inside = page.locator('.view-tools button:has-text("中身を見せる")');
+    await inside.click(); await a.settle();
+    let s = await a.state();
+    assert.ok(s.wraps.every((w) => w.reveal.mode === 'none'), 'すべて閉じる');
+    await a.panel('wrap');
+    await page.click('.drawer .chip:has-text("小分け")');
+    const size = await page.innerText('.result');
+    await page.click('.segment.icons button:has-text("めくる")');
+    await page.waitForSelector('.drawer .note:has-text("外側の紙が閉じている"):visible');
+    s = await a.state();
+    assert.deepEqual(s.wraps.filter((w) => w.reveal.mode === 'peel').length, 1, 'いちばん上だけ');
+    await page.click('button:has-text("外側も開く")');
+    await page.waitForSelector('.drawer .note:has-text("外側の紙が閉じている")', { state: 'hidden' });
+    await page.click('.segment button:has-text("全部")');
+    s = await a.state();
+    assert.equal(s.wraps.filter((w) => w.reveal.mode === 'peel').length, 6);
+    for (const m of ['面ごと', '離す', '角を切る']) { await page.click(`.segment.icons button:has-text("${m}")`); await a.settle(); }
+    assert.equal(await page.innerText('.result'), size, '紙の寸法は変わらない');
+    await page.click('.drawer .chip:has-text("全体")');
+    await page.click('.segment.icons button:has-text("面ごと")'); await a.settle();
+    for (const b of await page.locator('.faces button:has-text("外す")').all()) await b.click();
+    await a.settle();
+    s = await a.state();
+    assert.ok(Object.values(s.wraps.find((w) => !w.set).reveal.faces).every((f) => f === 'off'));
+    await a.cta().click();
+    await page.waitForSelector('.sheet text:has-text("中身を見せた姿")');
+    await page.click('.toggle label:has-text("立体図で中身を見せる")');
+    await page.waitForSelector('.sheet text:has-text("中身を見せた姿")', { state: 'detached' });
+  },
+  async '前の版のファイルを開ける'(a) {
+    const { page } = a;
+    await a.panel('samples'); await page.click('[data-sample=coil-pack]'); await a.settle();
+    const old = await a.state();
+    for (const w of old.wraps) { delete w.set; delete w.reveal; }
+    a.log.toOpen = old;
+    await page.keyboard.press('Control+o');
+    await page.waitForSelector('.toast.ok:has-text("開きました")');
+    await a.panel('wrap');
+    await page.waitForSelector('.result .sheet');
+    await page.click('.segment.icons button:has-text("角を切る")');
+    assert.equal((await a.state()).wraps[0].reveal.mode, 'corner');
   },
   async '3 段階の密度と 1366px でもはみ出さない'(a) {
     const { page } = a;

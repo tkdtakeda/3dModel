@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { boundsOf, dropOnto, ensureShapes, place } from '../core/geometry';
 import { newId, type Part, type Preset, type Project, type Quat, type Vec3 } from '../core/types';
+import { contents, paperBetween, prune } from './wraptree';
 
 export const LAID: Quat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI / 2).toArray() as Quat;
 
@@ -50,7 +51,8 @@ export function settle(p: Project): Project {
       const lift = Math.max(0, place(b).max[1] - place(q).min[1]) + 1;
       const high = shifted(q, [0, lift, 0]);
       const { gap, on } = dropOnto(high, [b]);
-      if (on) out = Math.abs(lift - gap) < 1e-6 ? q : shifted(high, [0, -gap, 0]);
+      const down = gap - paperBetween(p, q, b);
+      if (on) out = Math.abs(lift - down) < 1e-6 ? q : shifted(high, [0, -down, 0]);
       else out = { ...q, restsOn: null };
     }
     done.set(q.id, out);
@@ -190,12 +192,12 @@ export function alignCenters(p: Project, ids: Set<string>, targetId: string): Pr
 }
 
 export function removeParts(p: Project, ids: Set<string>): Project {
-  const wraps = p.wraps.map((w) => ({ ...w, targets: w.targets.filter((t) => !ids.has(t)) })).filter((w) => w.targets.length);
+  const wraps = prune(p.wraps, ids);
   // 支えがなくなったものは宙に浮かせず、その場で下ろす
   const orphans = p.parts.filter((q) => !ids.has(q.id) && q.restsOn && ids.has(q.restsOn)).map((q) => q.id);
   let out: Project = { ...p, wraps, parts: p.parts.filter((q) => !ids.has(q.id)) };
   for (const id of orphans) out = moveAndDrop(out, withRiders(out, [id]), 0, 0).project;
-  return out;
+  return orphans.length ? settle(out) : out;
 }
 
 export function duplicate(p: Project, ids: Set<string>): { project: Project; ids: string[] } {
@@ -205,15 +207,22 @@ export function duplicate(p: Project, ids: Set<string>): { project: Project; ids
   const map = new Map(src.map((q) => [q.id, newId()]));
   const groups = new Map<string, string>();
   const dx = Math.round(box.max[0] - box.min[0] + 50);
+  // 選んだものだけを包んでいる紙は、一緒に写す
+  const papers = p.wraps.filter((w) => contents(p, w).every((q) => ids.has(q.id)));
+  const packed = new Set(papers.filter((w) => w.set).flatMap((w) => w.targets));
+  for (const w of papers) map.set(w.id, newId());
   let out = p;
   for (const q of src) {
     if (q.group && !groups.has(q.group)) groups.set(q.group, newId());
     out = add(out, {
-      ...shifted(q, [dx, 0, 0]), id: map.get(q.id)!, name: uniqueName(out, q.name.replace(/ \d+$/, '')), sample: false,
+      ...shifted(q, [dx, 0, 0]), id: map.get(q.id)!, name: packed.has(q.id) ? q.name : uniqueName(out, q.name.replace(/ \d+$/, '')), sample: false,
       group: q.group ? groups.get(q.group)! : null, restsOn: q.restsOn ? map.get(q.restsOn) ?? null : null,
     });
   }
-  const made = new Set(map.values());
+  out = { ...out, wraps: [...out.wraps, ...papers.map((w) => ({
+    ...w, id: map.get(w.id)!, sample: false, set: w.set ? groups.get(w.set) ?? null : null, targets: w.targets.flatMap((t) => map.get(t) ?? []),
+  }))] };
+  const made = new Set(src.map((q) => map.get(q.id)!));
   return { project: moveAndDrop(out, made, 0, 0).project, ids: [...made] };
 }
 

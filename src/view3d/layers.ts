@@ -1,9 +1,10 @@
 /** 部品と包紙を舞台に反映する。状態を読むだけで、変更はしない。 */
 import * as THREE from 'three';
 import { latestOnly, UserError, backend } from '../core/backend';
-import { boundsOf, shapeOf, toGeometries } from '../core/geometry';
+import { boundsOf, shapeOf, toGeometries, type Box } from '../core/geometry';
 import type { Store } from '../core/store';
 import type { MeshData, Part, Wrap, WrapInfo } from '../core/types';
+import { contents, related } from '../ops/wraptree';
 import type { Stage } from './scene';
 
 const EDGE = 0x3b4b5a;
@@ -67,10 +68,12 @@ export class PartsLayer {
 }
 
 type WrapState = { info: WrapInfo | null; error: UserError | null };
+interface WrapArg { parts: Part[]; wraps: Wrap[]; wrap: Wrap }
+interface WrapResult { info: WrapInfo; mesh: MeshData; clear: MeshData | null }
 
 /** 包紙。部品が動いている間も、最新の状態だけを計算して追いかける。 */
 export class WrapLayer {
-  private readonly items = new Map<string, { run: (a: { parts: Part[]; wrap: Wrap }) => void; group: THREE.Group; key: unknown[] }>();
+  private readonly items = new Map<string, { run: (a: WrapArg) => void; group: THREE.Group; key: unknown[] }>();
   private readonly states = new Map<string, WrapState>();
   private readonly watchers = new Set<() => void>();
 
@@ -83,15 +86,17 @@ export class WrapLayer {
   onResult(fn: () => void): void { this.watchers.add(fn); }
 
   private sync(): void {
-    const { wraps, parts } = this.store.project;
+    const { project } = this.store;
+    const { wraps } = project;
     for (const w of wraps) {
       const item = this.items.get(w.id) ?? this.make(w.id);
-      const targets = parts.filter((p) => w.targets.includes(p.id) && !p.hidden);
+      const targets = contents(project, w).filter((p) => !p.hidden);
+      const near = related(project, w);
       item.group.visible = !w.hidden && targets.length > 0;
-      const key = [w, ...targets];
+      const key = [w, ...near, ...targets];
       if (key.length === item.key.length && key.every((k, i) => k === item.key[i])) continue;
       item.key = key;
-      if (targets.length) item.run({ parts: targets, wrap: w });
+      if (targets.length) item.run({ parts: targets, wraps: near, wrap: w });
       else this.states.set(w.id, { info: null, error: new UserError('包む部品がすべて非表示です') });
     }
     for (const [id, item] of this.items) if (!wraps.some((w) => w.id === id)) {
@@ -101,6 +106,41 @@ export class WrapLayer {
       this.states.delete(id);
     }
     this.look();
+  }
+
+  /** 次に包紙の計算が終わったとき、1 回だけ呼ぶ */
+  once(fn: () => void): void { this.pending = fn; }
+  private pending: (() => void) | null = null;
+  private notify(): void {
+    this.stage.fitRange(this.bounds());
+    this.watchers.forEach((f) => f());
+    const fn = this.pending;
+    this.pending = null;
+    fn?.();
+  }
+  /** 見えている部品と、離して見せている紙を合わせた広がり */
+  bounds(): Box | null {
+    const b = visibleBounds(this.store);
+    if (!b) return null;
+    const box: Box = { min: [...b.min], max: [...b.max] };
+    for (const w of this.store.project.wraps) {
+      const g = this.items.get(w.id)?.group;
+      if (!g?.visible || w.reveal.mode !== 'lift' && w.reveal.mode !== 'peel') continue;
+      const e = new THREE.Box3().setFromObject(g);
+      if (e.isEmpty()) continue;
+      e.min.toArray().forEach((v, k) => { box.min[k] = Math.min(box.min[k], v); });
+      e.max.toArray().forEach((v, k) => { box.max[k] = Math.max(box.max[k], v); });
+    }
+    return box;
+  }
+
+  private draw(group: THREE.Group, data: MeshData, color: string, clear: boolean): void {
+    const g = toGeometries(data);
+    const solid = new THREE.Mesh(g.solid, new THREE.MeshStandardMaterial({ color, roughness: 0.95, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: 1 }));
+    solid.receiveShadow = !clear;
+    const lines = new THREE.LineSegments(g.edges, new THREE.LineBasicMaterial({ color: 0x7a5a2c }));
+    solid.userData.clear = lines.userData.clear = clear;
+    group.add(solid, lines);
   }
 
   private clear(g: THREE.Group): void {
@@ -114,21 +154,18 @@ export class WrapLayer {
     const item = {
       group, key: [] as unknown[],
       run: latestOnly(
-        (a: { parts: Part[]; wrap: Wrap }) => backend.core<{ info: WrapInfo; mesh: MeshData }>('wrap', a),
+        (a: WrapArg) => backend.core<WrapResult>('wrap', a),
         (r, a) => {
           if (!this.items.has(id)) return;
           this.states.set(id, { info: r.info, error: null });
           this.clear(group);
-          const g = toGeometries(r.mesh);
-          const solid = new THREE.Mesh(g.solid, new THREE.MeshStandardMaterial({ color: a.wrap.color, roughness: 0.95, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: 1 }));
-          solid.castShadow = solid.receiveShadow = true;
-          group.add(solid, new THREE.LineSegments(g.edges, new THREE.LineBasicMaterial({ color: 0x7a5a2c })));
+          for (const m of [r.mesh, r.clear]) if (m?.indices.length) this.draw(group, m, a.wrap.color, m === r.clear);
           this.look();
-          this.watchers.forEach((f) => f());
+          this.notify();
         },
         (error) => {
           this.states.set(id, { info: this.states.get(id)?.info ?? null, error });
-          this.watchers.forEach((f) => f());
+          this.notify();
         },
       ),
     };
@@ -137,8 +174,8 @@ export class WrapLayer {
   }
 
   private look(): void {
-    const through = this.store.view.seeThrough;
     for (const { group } of this.items.values()) for (const c of group.children) {
+      const through = this.store.view.seeThrough || !!c.userData.clear;
       const m = (c as THREE.Mesh).material as THREE.Material;
       m.transparent = through;
       m.opacity = through ? 0.3 : 1;

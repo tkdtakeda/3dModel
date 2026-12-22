@@ -79,6 +79,7 @@ impl Part {
 pub struct Wrap {
     pub id: String,
     pub name: String,
+    /// 包む相手。部品のほか、別の包紙も指定できる（小分けに包んだものを、さらに包む）
     pub targets: Vec<String>,
     /// "auto" | "x" | "y" | "z"：紙を巻き付ける軸
     pub axis: String,
@@ -97,6 +98,31 @@ pub struct Wrap {
     pub hidden: bool,
     #[serde(default)]
     pub sample: bool,
+    /// 小分け包みのひとそろい。同じ値の包紙は、寸法の設定をまとめて変える。
+    #[serde(default)]
+    pub set: Option<String>,
+    #[serde(default)]
+    pub reveal: Reveal,
+}
+
+/// 中身の見せ方。紙の必要寸法には影響しない。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Reveal {
+    /// "none" | "corner"（角を切る）| "faces"（面ごと）| "peel"（めくる）| "lift"（離す）
+    pub mode: String,
+    /// 大きさの割合（0〜1）
+    pub amount: f64,
+    /// "front-right" | "front-left" | "back-right" | "back-left"
+    pub corner: String,
+    /// 面の名前 → "show" | "clear" | "off"
+    pub faces: BTreeMap<String, String>,
+}
+
+impl Default for Reveal {
+    fn default() -> Self {
+        Self { mode: "none".into(), amount: 0.5, corner: "front-right".into(), faces: BTreeMap::new() }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -123,15 +123,16 @@ fn covered(a: DVec3, b: DVec3, t: &Tri, eps: f64) -> Option<(f64, f64)> {
 pub struct Scene {
     meshes: Vec<Mesh>,
     index: Index,
+    view: View,
     eps: f64,
 }
 
 impl Scene {
     pub fn new(meshes: &[&Mesh], view: View) -> Self {
         let meshes: Vec<Mesh> = meshes.iter().map(|m| (*m).clone().map(|p| view.apply(p))).collect();
-        let size = meshes.iter().map(|m| { let (l, h) = m.bounds(); (h - l).max_element() }).fold(1., f64::max);
+        let size = meshes.iter().filter(|m| !m.pos.is_empty()).map(|m| { let (l, h) = m.bounds(); (h - l).max_element() }).fold(1., f64::max);
         let index = Index::new(&meshes.iter().collect::<Vec<_>>());
-        Self { meshes, index, eps: size * 1e-7 }
+        Self { meshes, index, view, eps: size * 1e-7 }
     }
 
     pub fn lines(&self) -> Lines {
@@ -192,6 +193,25 @@ impl Scene {
             }
         }
         put(at, 1., false);
+    }
+
+    /// 何も隠さない立体（透かした紙）の、見える線
+    pub fn overlay(&self, meshes: &[&Mesh]) -> Vec<Seg> {
+        let mut out = Lines::default();
+        let mut stamp = vec![u32::MAX; self.index.tris.len()];
+        let mut id = 0;
+        for m in meshes {
+            let m = (*m).clone().map(|p| self.view.apply(p));
+            for e in m.edges().iter().filter(|e| e.is_crease()) {
+                let (a, b) = (m.pos[e.a as usize], m.pos[e.b as usize]);
+                let len = a.truncate().distance(b.truncate());
+                if len > self.eps * 100. {
+                    id += 1;
+                    self.split(a, b, len, id, &mut stamp, &mut out);
+                }
+            }
+        }
+        out.visible
     }
 
     /// 部品番号の引き出し線を付ける、見えている点。完全に隠れていれば None。

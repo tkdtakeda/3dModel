@@ -9,22 +9,31 @@ use glam::DVec3;
 const MAX_BREAKS: usize = 8;
 
 /// 見える端の位置を小さい順に並べたもの。寸法線の区切りになる。
-pub fn breaks(bodies: &[Body], coord: impl Fn(DVec3) -> f64) -> (Vec<f64>, bool) {
-    let mut v: Vec<f64> = bodies
-        .iter()
-        .filter(|b| b.part.is_some())
-        .flat_map(|b| {
+/// 小分けの包みは、いつも 1 つの塊とみなす（1 包みの大きさは部品表に出る）。
+/// それでも多すぎるときは、まとめた部品も塊とみなす。
+pub fn breaks(project: &Project, bodies: &[Body], coord: impl Fn(DVec3) -> f64) -> (Vec<f64>, bool) {
+    let ends = |merge: bool| {
+        let mut spans: Vec<(Option<&str>, f64, f64)> = vec![];
+        for (b, i) in bodies.iter().filter_map(|b| b.part.map(|i| (b, i))) {
+            let group = project.parts[i].group.as_deref().filter(|g| merge || project.wraps.iter().any(|w| w.set.as_deref() == Some(*g)));
             let (lo, hi) = b.mesh.bounds();
-            [coord(lo), coord(hi)]
-        })
-        .collect();
-    v.sort_by(f64::total_cmp);
-    v.dedup_by(|a, b| (*a - *b).abs() < 0.5);
-    let too_many = v.len() > MAX_BREAKS;
-    if too_many {
-        v = vec![v[0], v[v.len() - 1]];
+            let (lo, hi) = (coord(lo), coord(hi));
+            match spans.iter_mut().find(|s| group.is_some() && s.0 == group) {
+                Some(s) => (s.1, s.2) = (s.1.min(lo), s.2.max(hi)),
+                None => spans.push((group, lo, hi)),
+            }
+        }
+        let mut v: Vec<f64> = spans.iter().flat_map(|s| [s.1, s.2]).collect();
+        v.sort_by(f64::total_cmp);
+        v.dedup_by(|a, b| (*a - *b).abs() < 0.5);
+        v
+    };
+    let v = ends(false);
+    if v.len() <= MAX_BREAKS {
+        return (v, false);
     }
-    (v, too_many)
+    let v = ends(true);
+    if v.len() <= MAX_BREAKS { (v, true) } else { (vec![v[0], v[v.len() - 1]], true) }
 }
 
 /// 丸い部品の直径の引き出し

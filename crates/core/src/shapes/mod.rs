@@ -4,6 +4,7 @@
 //! 3D・包装・図面のすべてに反映される。
 mod basic;
 mod pallet;
+mod stack;
 mod trace;
 
 use crate::mesh::{circle, Mesh};
@@ -48,6 +49,10 @@ pub trait Shape: Sync {
     fn icon(&self) -> &'static str;
     fn params(&self) -> Vec<ParamDef>;
     fn mesh(&self, p: &Params, c: &Contours) -> Mesh;
+    /// 図面用。`pitch` mm より細かい線を間引いた形（間引くものがなければ同じ形）
+    fn mesh_at(&self, p: &Params, c: &Contours, _pitch: f64) -> Mesh {
+        self.mesh(p, c)
+    }
     fn size_text(&self, p: &Params) -> String;
     /// 入力どうしの矛盾の確認（範囲の確認は共通処理が行う）
     fn check(&self, _p: &Params, _c: &Contours) -> Res<()> {
@@ -71,6 +76,7 @@ pub fn all() -> &'static [&'static dyn Shape] {
         &basic::Cone,
         &basic::Sphere,
         &pallet::Pallet,
+        &stack::Stack,
         &trace::Plate,
         &trace::Turned,
     ]
@@ -106,6 +112,16 @@ pub fn resolve(kind: &str, params: &Params, contours: &Contours) -> Res<(&'stati
 pub fn build(kind: &str, params: &Params, contours: &Contours) -> Res<Mesh> {
     let (s, p) = resolve(kind, params, contours)?;
     Ok(s.mesh(&p, contours))
+}
+
+/// 薄い板の厚み。0.35 のような値を丸めずに書く。
+pub fn thin(v: f64) -> String {
+    format!("{}", (v * 1000.).round() / 1000.)
+}
+
+pub fn part_mesh_at(part: &Part, pitch: f64) -> Res<Mesh> {
+    let (s, p) = resolve(&part.kind, &part.params, &part.contours)?;
+    Ok(s.mesh_at(&p, &part.contours, pitch).map(|v| part.to_world(v)))
 }
 
 pub fn part_mesh(part: &Part) -> Res<Mesh> {
@@ -158,6 +174,7 @@ pub fn presets() -> Vec<Preset> {
         p("coil-up", "コイル（穴が上）", "fa-compact-disc", work, "tube", &[("outer", 1000.), ("inner", 508.), ("height", 600.)], "#9db4c8", false, false),
         p("coil-side", "コイル（穴が横）", "fa-ring", work, "tube", &[("outer", 1000.), ("inner", 508.), ("height", 600.)], "#9db4c8", true, false),
         p("pallet", "パレット", "fa-pallet", work, "pallet", &[], "#d9b27c", false, true),
+        p("stack", "板の束", "fa-layer-group", work, "stack", &[], "#b4c3d0", false, false),
         p("carton", "段ボール箱", "fa-box", work, "box", &[("width", 400.), ("depth", 300.), ("height", 300.)], "#cfa977", false, false),
         p("beam", "角材（まくら木）", "fa-grip-lines", work, "box", &[("width", 1000.), ("depth", 90.), ("height", 90.)], "#c99d63", false, true),
         p("tube", "円筒（パイプ）", "fa-circle-notch", solid, "tube", &[("outer", 200.), ("inner", 160.), ("height", 500.)], "#8fb3d1", false, false),

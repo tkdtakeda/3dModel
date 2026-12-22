@@ -65,10 +65,15 @@ impl Mesh {
 
     /// 符号付き体積。閉じていて外向きなら正になる。
     pub fn volume(&self) -> f64 {
+        self.volume_about(DVec3::ZERO)
+    }
+
+    /// `o` を基準にした体積。薄く、原点から遠い形でも誤差が出にくい。
+    pub fn volume_about(&self, o: DVec3) -> f64 {
         self.tri
             .iter()
             .map(|t| {
-                let [a, b, c] = t.map(|i| self.pos[i as usize]);
+                let [a, b, c] = t.map(|i| self.pos[i as usize] - o);
                 a.dot(b.cross(c)) / 6.0
             })
             .sum()

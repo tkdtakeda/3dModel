@@ -23,6 +23,9 @@ struct MeshArg {
 #[derive(Deserialize)]
 struct WrapArg {
     parts: Vec<Part>,
+    /// 入れ子をたどるための、包紙すべて
+    #[serde(default)]
+    wraps: Vec<Wrap>,
     wrap: Wrap,
 }
 #[derive(Deserialize)]
@@ -49,8 +52,8 @@ pub fn dispatch(cmd: &str, payload: Value) -> Res<Value> {
         }
         "wrap" => {
             let a: WrapArg = arg(payload)?;
-            let r = wrap::wrap(&a.parts, &a.wrap)?;
-            Ok(json!({ "info": r.info, "mesh": ret(r.mesh.to_out())? }))
+            let r = wrap::wrap(&a.parts, &a.wraps, &a.wrap)?;
+            Ok(json!({ "info": r.info, "mesh": ret(r.paper.solid.to_out())?, "clear": if r.paper.clear.pos.is_empty() { Value::Null } else { ret(r.paper.clear.to_out())? } }))
         }
         "drawing" => {
             let a: DrawingArg = arg(payload)?;

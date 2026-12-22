@@ -161,3 +161,10 @@ kbd { font: inherit; font-size: var(--fs-s); padding: 1px 7px; border: 1px solid
 .help article p { margin: var(--sp-3) 0; }
 
 @media (prefers-reduced-motion: reduce) { * { animation-duration: 0.01s !important; transition: none !important; } }
+
+/* 中身の見せ方 */
+.segment.icons button { flex-direction: column; min-height: calc(var(--control-h) * 1.45); gap: 2px; padding: 0; }
+.range input { width: 100%; accent-color: var(--color-primary); }
+.faces .field { display: grid; grid-template-columns: 5em 1fr; align-items: center; }
+.pack-title { margin: var(--sp-2) 0 0; font-weight: 600; font-size: var(--fs-s); color: var(--color-primary-strong); }
+.all-totals { margin-top: var(--sp-2); padding-top: var(--sp-2); border-top: 1px solid var(--color-primary-line); }

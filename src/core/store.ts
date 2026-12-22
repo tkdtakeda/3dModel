@@ -31,19 +31,25 @@ export class Store {
     for (const t of topics) this.listeners.get(t)?.forEach((f) => f());
   }
 
-  /** 確定した変更。同じ `merge` が続く間（1 つの欄の入力中など）は、まとめて 1 回で元に戻せる。 */
-  commit(next: Project, merge = ''): void {
+  /** ひと続きの操作（欄に入ってから出るまで・つまみを 1 回動かす間など）の番号 */
+  session = 0;
+  /**
+   * 確定した変更。同じ `merge` がひと続きの操作の中で続く間は、まとめて 1 回で元に戻せる。
+   * 計算を待ってから確定するときは、入力した時点の `session` を渡す（待つ間に次の欄へ移っていてもまとまるように）。
+   */
+  commit(next: Project, merge = '', session = this.session): void {
     this.base = null;
     if (next === this.project) return;
-    if (!merge || merge !== this.mergeKey) {
+    const key = merge && `${merge}@${session}`;
+    if (!key || key !== this.mergeKey) {
       this.past.push(this.project);
       if (this.past.length > HISTORY) this.past.shift();
     }
-    this.mergeKey = merge;
+    this.mergeKey = key;
     this.future = [];
     this.apply(next);
   }
-  endMerge(): void { this.mergeKey = ''; }
+  endMerge(): void { this.session++; }
 
   /** ドラッグ中などの仮の表示。履歴には残さない。 */
   preview(next: Project): void {

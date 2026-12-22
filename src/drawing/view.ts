@@ -34,14 +34,16 @@ export class DrawingView {
 
   constructor(private readonly c: Context) {
     const saved = JSON.parse(localStorage.getItem('drawing') ?? '{}') as Partial<DrawingOptions>;
-    this.options = { paper: saved.paper === 'A3' ? 'A3' : 'A4', showWrap: saved.showWrap ?? true, hiddenLines: saved.hiddenLines ?? false, date: today() };
+    this.options = { paper: saved.paper === 'A3' ? 'A3' : 'A4', showWrap: saved.showWrap ?? true, hiddenLines: saved.hiddenLines ?? false, reveal: saved.reveal ?? true, date: today() };
     const set = (o: Partial<DrawingOptions>): void => {
       this.options = { ...this.options, ...o };
       localStorage.setItem('drawing', JSON.stringify(this.options));
+      sync();
       this.refresh();
     };
     const paper = new Segment<'A4' | 'A3'>('用紙（横）', [{ value: 'A4', label: 'A4' }, { value: 'A3', label: 'A3' }], (v) => set({ paper: v }));
     const wrap = new Toggle('包んだ姿で描く', (v) => set({ showWrap: v }));
+    const reveal = new Toggle('立体図で中身を見せる', (v) => set({ reveal: v }));
     const hidden = new Toggle('かくれ線（点線）も描く', (v) => set({ hiddenLines: v }));
     const { store } = c;
     const meta = (key: 'drawingNo' | 'author' | 'note', label: string): TextField =>
@@ -50,7 +52,7 @@ export class DrawingView {
     const fields = { drawingNo: meta('drawingNo', '図番'), author: meta('author', '作成者'), note: meta('note', '備考') };
     const side = h('aside', { class: 'side', 'data-form': '' }, h('header', { class: 'panel-head' }, h('h2', {}, '図面の設定')),
       h('div', { class: 'panel-body' }, this.notes,
-        section('dw-look', '見せ方', true, paper.el, wrap.el, hidden.el),
+        section('dw-look', '見せ方', true, paper.el, wrap.el, reveal.el, hidden.el),
         section('dw-title', '右下の欄に書くこと', true, name.el, fields.drawingNo.el, fields.author.el, fields.note.el),
         section('dw-out', 'ほかの出し方', true, h('div', { class: 'actions' },
           button('印刷', 'fa-print', () => this.print(), 'tile'),
@@ -61,6 +63,7 @@ export class DrawingView {
     const sync = (): void => {
       paper.set(this.options.paper);
       wrap.set(this.options.showWrap, store.project.wraps.length ? null : '包紙がまだありません');
+      reveal.set(this.options.reveal, !this.options.showWrap ? '「包んだ姿で描く」を入れると選べます' : c.actions.showingInside ? null : '「包む」の「中身を見せる」で見せ方を選ぶと使えます');
       hidden.set(this.options.hiddenLines);
       name.set(store.project.name);
       for (const k of ['drawingNo', 'author', 'note'] as const) fields[k].set(store.project.meta[k]);

@@ -3,8 +3,10 @@ import type { Context } from '../app/context';
 import type { UserError } from '../core/backend';
 import { boundsOf, place } from '../core/geometry';
 import type { Part } from '../core/types';
+import { packsOf } from '../ops/packs';
 import { overhang } from '../ops/parts';
 import { button, h, icon, mm } from './dom';
+import { packForm, splitForm } from './packform';
 import { colorPicker, NumberField, section, TextField } from './fields';
 import { menuButton } from './menu';
 
@@ -14,7 +16,7 @@ export function inspector(c: Context, host: HTMLElement): void {
 
   const common = (...before: { icon: string; label: string; run: () => void }[]): HTMLElement => menuButton('ほかの操作', [
     ...before,
-    { icon: 'fa-eye-slash', label: '隠す（一覧から戻せます）', run: () => [...c.store.selection].forEach((id) => c.actions.setHidden(id, true)) },
+    { icon: 'fa-eye-slash', label: '隠す（一覧から戻せます）', run: () => c.actions.setHidden([...c.store.selection], true) },
     { icon: 'fa-trash-can', label: '削除（Delete）', run: () => c.actions.remove() },
   ]);
   const head = (title: HTMLElement, ...menu: { icon: string; label: string; run: () => void }[]): HTMLElement => h('header', { class: 'panel-head' }, title,
@@ -59,8 +61,10 @@ export function inspector(c: Context, host: HTMLElement): void {
     let angle = 15;
     turn.set(angle);
     const note = h('div');
+    const split = p.kind === 'stack' ? splitForm(c, p.id) : null;
     host.replaceChildren(head(name.el), h('div', { class: 'panel-body', 'data-form': '' }, note,
       params.size ? section('size', '大きさ', true, h('div', { class: 'grid2' }, ...[...params.values()].map((f) => f.el))) : null,
+      split && section('split', '小分けにして包む', true, split.el),
       section('relation', '置き方', true, relations(true)),
       section('position', '細かい位置・角度', false, h('div', { class: 'grid2' }, ...pos.map((f) => f.el), turn.el), button('この角度で回す', 'fa-rotate', () => void c.actions.turn('y', angle), 'btn small')),
       section('color', '色', false, color.el)));
@@ -72,10 +76,21 @@ export function inspector(c: Context, host: HTMLElement): void {
       const r = read(q);
       pos[0].set(r[1]); pos[1].set(r[0]); pos[2].set(r[2]);
       color.set(q.color);
+      split?.update();
       const o = overhang(c.store.project, q);
       note.replaceChildren(...(o ? [h('div', { class: 'note warn' }, icon('fa-triangle-exclamation'),
         h('span', {}, `注意：「${o.base}」から最大 ${mm(Math.max(o.x, o.z))} mm はみ出しています`))] : []));
     };
+  };
+
+  const packs = (set: string): void => {
+    const all = (): Part[] => packsOf(c.store.project, set);
+    const name = new TextField('', (v) => c.actions.patchSelected({ name: v || '板' }, `name:${set}`));
+    const form = packForm(c, set);
+    const color = colorPicker((v) => c.actions.patchSelected({ color: v }));
+    host.replaceChildren(head(name.el, { icon: 'fa-object-ungroup', label: 'ばらす（1 包みずつ動かす）', run: () => c.actions.ungroup() }), h('div', { class: 'panel-body', 'data-form': '' },
+      section('packs', '板と分け方', true, form.el), section('relation', '置き方', true, relations(false)), section('color', '色', false, color.el)));
+    update = () => { const [q] = all(); if (!q) return; name.set(q.name); color.set(q.color); form.update(); };
   };
 
   const multi = (): void => {
@@ -95,13 +110,15 @@ export function inspector(c: Context, host: HTMLElement): void {
 
   const refresh = (): void => {
     const parts = c.store.mode === 'model' ? c.store.selected : [];
-    const next = parts.map((p) => p.id + (parts.length > 1 ? p.group : '')).join();
+    const set = parts.length && parts.every((p) => p.group === parts[0].group) && packsOf(c.store.project, parts[0].group).length ? parts[0].group : null;
+    const next = set ? `pack:${set}` : parts.map((p) => p.id + (parts.length > 1 ? p.group : '')).join();
     if (next !== key) {
       key = next;
       c.actions.dropPending();
       host.hidden = !parts.length;
       update = () => {};
-      if (parts.length === 1) single(parts[0]);
+      if (set) packs(set);
+      else if (parts.length === 1) single(parts[0]);
       else if (parts.length > 1) multi();
       else host.replaceChildren();
     }
