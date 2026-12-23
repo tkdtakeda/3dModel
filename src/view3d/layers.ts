@@ -1,0 +1,210 @@
+/** 部品と包紙を舞台に反映する。状態を読むだけで、変更はしない。 */
+import * as THREE from 'three';
+import { latestOnly, UserError, backend } from '../core/backend';
+import { boundsOf, shapeOf, toGeometries, type Box } from '../core/geometry';
+import type { Store } from '../core/store';
+import type { MeshData, Part, Wrap, WrapInfo } from '../core/types';
+import { contents, related } from '../ops/wraptree';
+import type { Stage } from './scene';
+
+const EDGE = 0x3b4b5a;
+const PICKED = 0xd97706;
+/** 手順の途中で、前からあるものを薄く見せる色 */
+const PALE = new THREE.Color(0xf1f4f7);
+
+interface PartView { group: THREE.Group; solid: THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>; edges: THREE.LineSegments<THREE.BufferGeometry, THREE.LineBasicMaterial> }
+
+export class PartsLayer {
+  private readonly views = new Map<string, PartView>();
+  private hovered: string | null = null;
+
+  constructor(private readonly stage: Stage, private readonly store: Store) {
+    store.on('project', () => this.sync());
+    store.on('selection', () => this.sync());
+    store.on('view', () => this.sync());
+  }
+
+  get solids(): THREE.Object3D[] { return [...this.views.values()].map((v) => v.solid); }
+
+  hover(id: string | null): void {
+    if (id !== this.hovered) { this.hovered = id; this.sync(); }
+  }
+
+  private make(id: string): PartView {
+    const solid = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshStandardMaterial({ roughness: 0.72, metalness: 0.05, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 }));
+    solid.castShadow = solid.receiveShadow = true;
+    solid.userData.id = id;
+    const edges = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: EDGE }));
+    const group = new THREE.Group();
+    group.add(solid, edges);
+    this.stage.scene.add(group);
+    const v = { group, solid, edges };
+    this.views.set(id, v);
+    return v;
+  }
+
+  private sync(): void {
+    const { parts } = this.store.project, { focus } = this.store.view;
+    const alive = new Set<string>();
+    for (const p of parts) {
+      const shape = shapeOf(p);
+      if (p.hidden || !shape || (focus && !focus.shown.has(p.id))) continue;
+      alive.add(p.id);
+      const v = this.views.get(p.id) ?? this.make(p.id);
+      v.solid.geometry = shape.solid;
+      v.edges.geometry = shape.edges;
+      v.group.position.set(...p.pos);
+      v.group.quaternion.set(...p.rot);
+      const on = this.store.selection.has(p.id);
+      v.solid.material.color.set(p.color);
+      const fresh = !!focus?.fresh.has(p.id);
+      if (focus && !fresh) v.solid.material.color.lerp(PALE, 0.75);
+      v.solid.material.emissive.set(on ? 0x5a3000 : this.hovered === p.id ? 0x16324a : 0);
+      v.edges.material.color.set(on || fresh ? PICKED : focus ? 0x9aa7b3 : EDGE);
+    }
+    for (const [id, v] of this.views) if (!alive.has(id)) {
+      this.stage.scene.remove(v.group);
+      v.solid.material.dispose();
+      v.edges.material.dispose();
+      this.views.delete(id);
+    }
+    this.stage.render();
+  }
+}
+
+type WrapState = { info: WrapInfo | null; error: UserError | null };
+interface WrapArg { parts: Part[]; wraps: Wrap[]; wrap: Wrap }
+interface WrapResult { info: WrapInfo; mesh: MeshData; clear: MeshData | null; closed: MeshData | null }
+
+/** 包紙。部品が動いている間も、最新の状態だけを計算して追いかける。 */
+export class WrapLayer {
+  private readonly items = new Map<string, { run: (a: WrapArg) => void; group: THREE.Group; key: unknown[] }>();
+  private readonly states = new Map<string, WrapState>();
+  private readonly watchers = new Set<() => void>();
+
+  constructor(private readonly stage: Stage, private readonly store: Store) {
+    store.on('project', () => this.sync());
+    store.on('view', () => this.look());
+  }
+
+  state(id: string): WrapState | undefined { return this.states.get(id); }
+  onResult(fn: () => void): void { this.watchers.add(fn); }
+
+  private sync(): void {
+    const { project } = this.store;
+    const { wraps } = project;
+    for (const w of wraps) {
+      const item = this.items.get(w.id) ?? this.make(w.id);
+      const targets = contents(project, w).filter((p) => !p.hidden);
+      const near = related(project, w);
+      const key = [w, ...near, ...targets];
+      if (key.length === item.key.length && key.every((k, i) => k === item.key[i])) continue;
+      item.key = key;
+      if (targets.length) item.run({ parts: targets, wraps: near, wrap: w });
+      else this.states.set(w.id, { info: null, error: new UserError('包む部品がすべて非表示です') });
+    }
+    for (const [id, item] of this.items) if (!wraps.some((w) => w.id === id)) {
+      this.stage.scene.remove(item.group);
+      this.clear(item.group);
+      this.items.delete(id);
+      this.states.delete(id);
+    }
+    this.look();
+  }
+
+  /** 次に包紙の計算が終わったとき、1 回だけ呼ぶ */
+  once(fn: () => void): void { this.pending = fn; }
+  private pending: (() => void) | null = null;
+  private notify(): void {
+    this.stage.fitRange(this.bounds());
+    this.watchers.forEach((f) => f());
+    const fn = this.pending;
+    this.pending = null;
+    fn?.();
+  }
+  /** 見えている部品と、離して見せている紙を合わせた広がり */
+  bounds(): Box | null {
+    const b = visibleBounds(this.store);
+    if (!b) return null;
+    const box: Box = { min: [...b.min], max: [...b.max] };
+    for (const w of this.store.project.wraps) {
+      const g = this.items.get(w.id)?.group;
+      if (!g?.visible || w.reveal.mode !== 'lift' && w.reveal.mode !== 'peel') continue;
+      const e = new THREE.Box3();
+      for (const m of g.children) if (m.userData.look !== 'closed') e.expandByObject(m);
+      if (e.isEmpty()) continue;
+      e.min.toArray().forEach((v, k) => { box.min[k] = Math.min(box.min[k], v); });
+      e.max.toArray().forEach((v, k) => { box.max[k] = Math.max(box.max[k], v); });
+    }
+    return box;
+  }
+
+  private draw(group: THREE.Group, data: MeshData, color: string, clear: boolean, look: 'always' | 'open' | 'closed'): void {
+    const g = toGeometries(data);
+    const solid = new THREE.Mesh(g.solid, new THREE.MeshStandardMaterial({ color, roughness: 0.95, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: 1 }));
+    solid.receiveShadow = !clear;
+    const lines = new THREE.LineSegments(g.edges, new THREE.LineBasicMaterial({ color: 0x7a5a2c }));
+    solid.userData.clear = lines.userData.clear = clear;
+    solid.userData.color = color;
+    solid.userData.look = lines.userData.look = look;
+    group.add(solid, lines);
+  }
+
+  private clear(g: THREE.Group): void {
+    for (const c of g.children as (THREE.Mesh | THREE.LineSegments)[]) { c.geometry.dispose(); (c.material as THREE.Material).dispose(); }
+    g.clear();
+  }
+
+  private make(id: string) {
+    const group = new THREE.Group();
+    this.stage.scene.add(group);
+    const item = {
+      group, key: [] as unknown[],
+      run: latestOnly(
+        (a: WrapArg) => backend.core<WrapResult>('wrap', a),
+        (r, a) => {
+          if (!this.items.has(id)) return;
+          this.states.set(id, { info: r.info, error: null });
+          this.clear(group);
+          for (const m of [r.mesh, r.clear]) if (m?.indices.length) this.draw(group, m, a.wrap.color, m === r.clear, r.closed ? 'open' : 'always');
+          if (r.closed) this.draw(group, r.closed, a.wrap.color, false, 'closed');
+          this.look();
+          this.notify();
+        },
+        (error) => {
+          this.states.set(id, { info: this.states.get(id)?.info ?? null, error });
+          this.notify();
+        },
+      ),
+    };
+    this.items.set(id, item);
+    return item;
+  }
+
+  private look(): void {
+    const { focus } = this.store.view;
+    const { project } = this.store;
+    for (const [id, { group }] of this.items) {
+      const w = project.wraps.find((x) => x.id === id);
+      group.visible = !!w && !w.hidden && (!focus || focus.shown.has(id)) && contents(project, w).some((p) => !p.hidden);
+    }
+    for (const [id, { group }] of this.items) for (const c of group.children) {
+      // 作業手順では、中身を見せる設定にかかわらず、実際に包んだ姿（閉じた紙）を見せる
+      c.visible = c.userData.look === 'always' || (c.userData.look === 'closed') === !!focus;
+      const through = this.store.view.seeThrough || !!c.userData.clear;
+      const m = (c as THREE.Mesh).material as THREE.Material;
+      if (c.userData.color) {
+        const color = (m as THREE.MeshStandardMaterial).color.set(c.userData.color as string);
+        if (focus && !focus.fresh.has(id)) color.lerp(PALE, 0.6);
+      }
+      m.transparent = through;
+      m.opacity = through ? 0.3 : 1;
+      m.depthWrite = !through;
+      c.castShadow = !through && c instanceof THREE.Mesh;
+      m.needsUpdate = true;
+    }
+    this.stage.render();
+  }
+}
+
+export const visibleBounds = (s: Store) => boundsOf(s.project.parts.filter((p) => !p.hidden));

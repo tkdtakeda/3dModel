@@ -1,0 +1,28 @@
+/* 生の値はこのファイルにだけ書く。部品の側は、意味の付いた名前（--color-primary など）を使う。 */
+:root {
+  /* 基本の色 */
+  --c-blue-50: #eef5fb; --c-blue-100: #dbe9f5; --c-blue-200: #b7d2e9; --c-blue-600: #1f5f99; --c-blue-700: #184c7b;
+  --c-gray-0: #ffffff; --c-gray-50: #f6f9fb; --c-gray-100: #ebf0f5; --c-gray-200: #d8e1e9; --c-gray-400: #7b8a98; --c-gray-600: #4b5a68; --c-gray-900: #1b2733;
+  --c-amber-50: #fff6e5; --c-amber-500: #d97706; --c-amber-700: #92500a;
+  --c-red-50: #fdeeee; --c-red-700: #b3261e; --c-green-50: #e9f6ef; --c-green-700: #1a7347; --c-teal-700: #0f766e;
+
+  /* 意味 */
+  --color-bg: var(--c-gray-50); --color-surface: var(--c-gray-0); --color-sunken: var(--c-gray-100); --color-line: var(--c-gray-200);
+  --color-text: var(--c-gray-900); --color-text-sub: var(--c-gray-600); --color-disabled: var(--c-gray-400);
+  --color-primary: var(--c-blue-600); --color-primary-strong: var(--c-blue-700); --color-primary-soft: var(--c-blue-50); --color-primary-line: var(--c-blue-200); --color-on-primary: var(--c-gray-0);
+  --color-accent: var(--c-amber-500); --color-warn: var(--c-amber-700); --color-warn-soft: var(--c-amber-50);
+  --color-error: var(--c-red-700); --color-error-soft: var(--c-red-50); --color-ok: var(--c-green-700); --color-ok-soft: var(--c-green-50); --color-measure: var(--c-teal-700);
+  --stage-top: #f9fbfd; --stage-bottom: #e4edf5; --scrim: rgb(20 40 60 / 0.35);
+
+  --radius-s: 6px; --radius-m: 10px; --radius-full: 999px;
+  --shadow-s: 0 1px 3px rgb(20 40 60 / 0.14); --shadow-m: 0 6px 22px rgb(20 40 60 / 0.18);
+  --time-fast: 0.12s; --time-slow: 0.35s;
+  --font: "Yu Gothic UI", "Meiryo", "Noto Sans CJK JP", system-ui, sans-serif;
+  --rail-w: 68px; --drawer-w: 292px; --side-w: 308px;
+  --focus: 0 0 0 3px rgb(31 95 153 / 0.35);
+}
+
+/* 表示の密度：文字・余白・部品の高さを一体で切り替える */
+:root[data-density="compact"] { --fs-s: 11px; --fs-m: 12px; --fs-l: 14px; --fs-xl: 16px; --sp-1: 3px; --sp-2: 6px; --sp-3: 9px; --sp-4: 12px; --control-h: 28px; --line: 1.4; }
+:root[data-density="standard"] { --fs-s: 12px; --fs-m: 13.5px; --fs-l: 15px; --fs-xl: 18px; --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --control-h: 34px; --line: 1.5; }
+:root[data-density="comfortable"] { --fs-s: 13.5px; --fs-m: 15px; --fs-l: 17px; --fs-xl: 20px; --sp-1: 5px; --sp-2: 10px; --sp-3: 15px; --sp-4: 20px; --control-h: 40px; --line: 1.6; --rail-w: 78px; --drawer-w: 330px; --side-w: 344px; }

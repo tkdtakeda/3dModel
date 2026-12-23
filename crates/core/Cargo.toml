@@ -1,0 +1,18 @@
+[package]
+name = "tsumiki-core"
+version = "0.1.0"
+edition = "2021"
+description = "つみき3D の計算部（形状・包装・図面）。画面やファイルには依存しない"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+glam = { version = "0.30", features = ["serde"] }
+earcutr = "0.5"
+i_overlay = "9.4.0"
+rust_xlsxwriter = "0.107.0"
+base64 = "0.23.1"
+
+[[bin]]
+name = "core-bridge"
+path = "src/bin/bridge.rs"
