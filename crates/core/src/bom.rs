@@ -73,17 +73,22 @@ impl Bom {
 
 /// 隠している資材も数える。中を見せるために隠しただけで、使うことに変わりはないため。
 pub fn list(project: &Project) -> Res<Bom> {
+    of(project, |_| true)
+}
+
+/// 指定した部品・包紙・資材だけを数える
+pub fn of(project: &Project, pick: impl Fn(&str) -> bool) -> Res<Bom> {
     let mut out = Bom { quantity: project.quantity.max(1), ..Default::default() };
-    for p in &project.parts {
+    for p in project.parts.iter().filter(|p| pick(&p.id)) {
         let Some(m) = &p.material else { continue };
         let (n, size) = shapes::pieces(p)?;
         out.add(key(&p.name, &size, m), &p.name, size, m, n).parts.push(p.id.clone());
         out.hidden += p.hidden as usize;
     }
-    for e in &project.extras {
+    for e in project.extras.iter().filter(|e| pick(&e.id)) {
         out.add(key(&e.name, &e.size, &e.material), &e.name, e.size.trim().into(), &e.material, e.count).extras.push(e.id.clone());
     }
-    for w in &project.wraps {
+    for w in project.wraps.iter().filter(|w| pick(&w.id)) {
         if !wrap::has_contents(&project.parts, &project.wraps, w) {
             continue;
         }

@@ -6,6 +6,7 @@ import type { Part } from '../core/types';
 import { packsOf } from '../ops/packs';
 import { overhang } from '../ops/parts';
 import { button, h, icon, mm } from './dom';
+import { arrangeForm } from './arrangeform';
 import { materialForm } from './materialform';
 import { packForm, splitForm } from './packform';
 import { colorPicker, NumberField, section, TextField } from './fields';
@@ -63,11 +64,13 @@ export function inspector(c: Context, host: HTMLElement): void {
     turn.set(angle);
     const note = h('div');
     const used = materialForm(c, p.id);
+    const row = arrangeForm(c, p);
     const split = p.kind === 'stack' ? splitForm(c, p.id) : null;
     host.replaceChildren(head(name.el), h('div', { class: 'panel-body', 'data-form': '' }, note,
       params.size ? section('size', '大きさ', true, h('div', { class: 'grid2' }, ...[...params.values()].map((f) => f.el))) : null,
       split && section('split', '小分けにして包む', true, split.el),
       section('relation', '置き方', true, relations(true)),
+      section('arrange', '等間隔に並べる', false, row.el),
       section('material', '使用資材', true, used.el),
       section('position', '細かい位置・角度', false, h('div', { class: 'grid2' }, ...pos.map((f) => f.el), turn.el), button('この角度で回す', 'fa-rotate', () => void c.actions.turn('y', angle), 'btn small')),
       section('color', '色', false, color.el)));
@@ -81,6 +84,7 @@ export function inspector(c: Context, host: HTMLElement): void {
       color.set(q.color);
       split?.update();
       used.update();
+      row.update();
       const o = overhang(c.store.project, q);
       note.replaceChildren(...(o ? [h('div', { class: 'note warn' }, icon('fa-triangle-exclamation'),
         h('span', {}, `注意：「${o.base}」から最大 ${mm(Math.max(o.x, o.z))} mm はみ出しています`))] : []));

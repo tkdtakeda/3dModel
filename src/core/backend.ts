@@ -44,6 +44,8 @@ export const backend = {
   autosaveRead: () => run<Project | null>('autosave_read'),
   libraryRead: () => run<LibraryItem[]>('library_read'),
   libraryWrite: (items: LibraryItem[]) => run<void>('library_write', { items }),
+  libraryExport: (items: LibraryItem[]) => run<string | null>('library_export', { items }),
+  libraryImport: () => run<LibraryItem[] | null>('library_import'),
 };
 
 /** 連続して呼ばれたとき、実行中の 1 件と最新の 1 件だけを処理する */

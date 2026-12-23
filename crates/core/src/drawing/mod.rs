@@ -4,11 +4,12 @@ mod hlr;
 mod layout;
 mod picture;
 mod sheet;
+mod steps;
 mod tables;
 
 use crate::mesh::Mesh;
 use crate::model::{Project, Res, UserError};
-use crate::{bom, shapes, wrap};
+use crate::{bom, guide, shapes, wrap};
 use serde::{Deserialize, Serialize};
 pub use sheet::Drawing;
 
@@ -19,7 +20,7 @@ pub struct Options {
     pub paper: String,
     pub show_wrap: bool,
     pub hidden_lines: bool,
-    /// "drawing"（寸法の図面）| "picture"（3D 画像と一覧）
+    /// "drawing"（寸法の図面）| "picture"（3D 画像と一覧）| "steps"（作業手順書）
     #[serde(default)]
     pub style: String,
     /// 使用資材の一覧を載せる
@@ -63,12 +64,18 @@ pub fn make(project: &Project, opt: &Options) -> Res<Document> {
     let bom = if opt.materials { Some(bom::list(project)?) } else { None };
     let mut pages = if opt.style == "picture" {
         picture::compose(project, opt, bom.as_ref())
+    } else if opt.style == "steps" {
+        steps::compose(project, opt, &guide::list(project)?, bom.as_ref())
     } else {
         let bodies = bodies(project, opt)?;
         layout::compose(project, opt, &bodies, &layout::Numbers::new(&bodies), bom.as_ref())
     };
     tables::page_numbers(&mut pages);
-    let warnings = pages.iter_mut().flat_map(|p| std::mem::take(&mut p.warnings)).collect();
+    let mut warnings: Vec<String> = pages.iter_mut().flat_map(|p| std::mem::take(&mut p.warnings)).collect();
+    let hidden = project.parts.iter().filter(|p| p.hidden).count() + project.wraps.iter().filter(|w| w.hidden).count();
+    if opt.style == "steps" && hidden > 0 {
+        warnings.push(format!("隠しているもの {hidden} 個は手順に入りません。「一覧」で見えるようにすると入ります"));
+    }
     Ok(Document { pages, warnings })
 }
 
@@ -192,5 +199,26 @@ mod tests {
         assert_eq!((no("コイル（小）").as_str(), no("パレット").as_str(), no("まくら木").as_str()), ("1", "2", "3"));
         assert!(t.iter().any(|x| x.contains("外まわり")), "紙の種類が切れずに読める: {t:?}");
         assert!(t.iter().all(|x| !x.contains('…')), "{t:?}");
+    }
+
+    #[test]
+    fn work_instructions_have_every_step_and_fit() {
+        for info in samples::list() {
+            for paper in ["A4", "A3"] {
+                let p = samples::build(info.id).unwrap();
+                let doc = make(&p, &Options { style: "steps".into(), ..opt(true, paper) }).unwrap();
+                let pictures = doc.pages.iter().flat_map(|d| &d.items).filter(|i| matches!(i, sheet::Item::Image { h, step: Some(_), .. } if *h > 40.)).count();
+                assert_eq!(pictures, guide::list(&p).unwrap().len(), "{} {paper}", info.id);
+                for d in &doc.pages {
+                    assert!(d.points().iter().all(|(x, y)| *x >= 10. && *y >= 10. && *x <= d.width - 9.9 && *y <= d.height - 5.), "{} {paper}", info.id);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn long_text_is_folded() {
+        assert_eq!(sheet::wrap_text("あいうえお、かきく", 1., 5., 2), ["あいうえお、", "かきく"]);
+        assert_eq!(sheet::wrap_text("あいうえおかきくけこさしすせそ", 1., 5., 2), ["あいうえお", "かきくけ…"]);
     }
 }

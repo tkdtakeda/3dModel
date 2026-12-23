@@ -20,6 +20,7 @@ import { listPanel } from './ui/panels/list';
 import { materialsPanel } from './ui/panels/materials';
 import { measurePanel } from './ui/panels/measure';
 import { samplesPanel } from './ui/panels/samples';
+import { stepsPanel } from './ui/panels/steps';
 import { shelfPanel } from './ui/panels/shelf';
 import { wrapPanel } from './ui/panels/wrap';
 import { applySavedDensity, settingsPanel } from './ui/settings';
@@ -58,7 +59,7 @@ async function start(root: HTMLElement): Promise<void> {
   const top = topbar(c, trace, drawing);
 
   // ── 左のアイコン列とパネル ──
-  const work: Panel[] = [shelfPanel(c), wrapPanel(c), measurePanel(c), materialsPanel(c), listPanel(c)];
+  const work: Panel[] = [shelfPanel(c), wrapPanel(c), measurePanel(c), materialsPanel(c), stepsPanel(c), listPanel(c)];
   const extra: Panel[] = [samplesPanel(c), settingsPanel()];
   const panels = new Map([...work, ...extra].map((p) => [p.id, p]));
   const drawer = h('aside', { class: 'drawer', hidden: true });

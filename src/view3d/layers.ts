@@ -9,6 +9,8 @@ import type { Stage } from './scene';
 
 const EDGE = 0x3b4b5a;
 const PICKED = 0xd97706;
+/** 手順の途中で、前からあるものを薄く見せる色 */
+const PALE = new THREE.Color(0xf1f4f7);
 
 interface PartView { group: THREE.Group; solid: THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>; edges: THREE.LineSegments<THREE.BufferGeometry, THREE.LineBasicMaterial> }
 
@@ -19,6 +21,7 @@ export class PartsLayer {
   constructor(private readonly stage: Stage, private readonly store: Store) {
     store.on('project', () => this.sync());
     store.on('selection', () => this.sync());
+    store.on('view', () => this.sync());
   }
 
   get solids(): THREE.Object3D[] { return [...this.views.values()].map((v) => v.solid); }
@@ -41,11 +44,11 @@ export class PartsLayer {
   }
 
   private sync(): void {
-    const { parts } = this.store.project;
+    const { parts } = this.store.project, { focus } = this.store.view;
     const alive = new Set<string>();
     for (const p of parts) {
       const shape = shapeOf(p);
-      if (p.hidden || !shape) continue;
+      if (p.hidden || !shape || (focus && !focus.shown.has(p.id))) continue;
       alive.add(p.id);
       const v = this.views.get(p.id) ?? this.make(p.id);
       v.solid.geometry = shape.solid;
@@ -54,8 +57,10 @@ export class PartsLayer {
       v.group.quaternion.set(...p.rot);
       const on = this.store.selection.has(p.id);
       v.solid.material.color.set(p.color);
+      const fresh = !!focus?.fresh.has(p.id);
+      if (focus && !fresh) v.solid.material.color.lerp(PALE, 0.75);
       v.solid.material.emissive.set(on ? 0x5a3000 : this.hovered === p.id ? 0x16324a : 0);
-      v.edges.material.color.set(on ? PICKED : EDGE);
+      v.edges.material.color.set(on || fresh ? PICKED : focus ? 0x9aa7b3 : EDGE);
     }
     for (const [id, v] of this.views) if (!alive.has(id)) {
       this.stage.scene.remove(v.group);
@@ -69,7 +74,7 @@ export class PartsLayer {
 
 type WrapState = { info: WrapInfo | null; error: UserError | null };
 interface WrapArg { parts: Part[]; wraps: Wrap[]; wrap: Wrap }
-interface WrapResult { info: WrapInfo; mesh: MeshData; clear: MeshData | null }
+interface WrapResult { info: WrapInfo; mesh: MeshData; clear: MeshData | null; closed: MeshData | null }
 
 /** 包紙。部品が動いている間も、最新の状態だけを計算して追いかける。 */
 export class WrapLayer {
@@ -92,7 +97,6 @@ export class WrapLayer {
       const item = this.items.get(w.id) ?? this.make(w.id);
       const targets = contents(project, w).filter((p) => !p.hidden);
       const near = related(project, w);
-      item.group.visible = !w.hidden && targets.length > 0;
       const key = [w, ...near, ...targets];
       if (key.length === item.key.length && key.every((k, i) => k === item.key[i])) continue;
       item.key = key;
@@ -126,7 +130,8 @@ export class WrapLayer {
     for (const w of this.store.project.wraps) {
       const g = this.items.get(w.id)?.group;
       if (!g?.visible || w.reveal.mode !== 'lift' && w.reveal.mode !== 'peel') continue;
-      const e = new THREE.Box3().setFromObject(g);
+      const e = new THREE.Box3();
+      for (const m of g.children) if (m.userData.look !== 'closed') e.expandByObject(m);
       if (e.isEmpty()) continue;
       e.min.toArray().forEach((v, k) => { box.min[k] = Math.min(box.min[k], v); });
       e.max.toArray().forEach((v, k) => { box.max[k] = Math.max(box.max[k], v); });
@@ -134,12 +139,14 @@ export class WrapLayer {
     return box;
   }
 
-  private draw(group: THREE.Group, data: MeshData, color: string, clear: boolean): void {
+  private draw(group: THREE.Group, data: MeshData, color: string, clear: boolean, look: 'always' | 'open' | 'closed'): void {
     const g = toGeometries(data);
     const solid = new THREE.Mesh(g.solid, new THREE.MeshStandardMaterial({ color, roughness: 0.95, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: 1 }));
     solid.receiveShadow = !clear;
     const lines = new THREE.LineSegments(g.edges, new THREE.LineBasicMaterial({ color: 0x7a5a2c }));
     solid.userData.clear = lines.userData.clear = clear;
+    solid.userData.color = color;
+    solid.userData.look = lines.userData.look = look;
     group.add(solid, lines);
   }
 
@@ -159,7 +166,8 @@ export class WrapLayer {
           if (!this.items.has(id)) return;
           this.states.set(id, { info: r.info, error: null });
           this.clear(group);
-          for (const m of [r.mesh, r.clear]) if (m?.indices.length) this.draw(group, m, a.wrap.color, m === r.clear);
+          for (const m of [r.mesh, r.clear]) if (m?.indices.length) this.draw(group, m, a.wrap.color, m === r.clear, r.closed ? 'open' : 'always');
+          if (r.closed) this.draw(group, r.closed, a.wrap.color, false, 'closed');
           this.look();
           this.notify();
         },
@@ -174,9 +182,21 @@ export class WrapLayer {
   }
 
   private look(): void {
-    for (const { group } of this.items.values()) for (const c of group.children) {
+    const { focus } = this.store.view;
+    const { project } = this.store;
+    for (const [id, { group }] of this.items) {
+      const w = project.wraps.find((x) => x.id === id);
+      group.visible = !!w && !w.hidden && (!focus || focus.shown.has(id)) && contents(project, w).some((p) => !p.hidden);
+    }
+    for (const [id, { group }] of this.items) for (const c of group.children) {
+      // 作業手順では、中身を見せる設定にかかわらず、実際に包んだ姿（閉じた紙）を見せる
+      c.visible = c.userData.look === 'always' || (c.userData.look === 'closed') === !!focus;
       const through = this.store.view.seeThrough || !!c.userData.clear;
       const m = (c as THREE.Mesh).material as THREE.Material;
+      if (c.userData.color) {
+        const color = (m as THREE.MeshStandardMaterial).color.set(c.userData.color as string);
+        if (focus && !focus.fresh.has(id)) color.lerp(PALE, 0.6);
+      }
       m.transparent = through;
       m.opacity = through ? 0.3 : 1;
       m.depthWrite = !through;

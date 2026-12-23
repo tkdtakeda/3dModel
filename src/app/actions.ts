@@ -2,8 +2,9 @@
 import { backend, latestOnly, type UserError } from '../core/backend';
 import { copyTable } from '../core/clipboard';
 import { ensureShapes, shapeOf } from '../core/geometry';
-import { emptyProject, newId, today, type Bom, type FaceState, type LibraryItem, type Material, type Part, type Preset, type Project, type Reveal, type Vec3, type WrapInfo } from '../core/types';
+import { emptyProject, newId, today, type Bom, type DrawingOptions, type FaceState, type LibraryItem, type Material, type Part, type Preset, type Project, type Reveal, type Vec3, type WrapInfo } from '../core/types';
 import { addExtra, material, removeExtra, sameMaterial, type ExtraDraft } from '../ops/materials';
+import { makeRow, type RowSpec } from '../ops/arrange';
 import * as ops from '../ops/parts';
 import { countsOf, packProblem, packsOf, packText, repack, specOf, type PackSpec } from '../ops/packs';
 import { clearSamples, mergeSample, nameOf, newWrap, PLAIN, removeWrap, sampleCount, wrapTargets } from '../ops/project';
@@ -13,6 +14,8 @@ import type { Context } from './context';
 export class Actions {
   /** 開くパネルを切り替える（画面側が差し込む） */
   openPanel: (id: string | null) => void = () => {};
+  /** 図面の画面を、指定の出し方で開く（画面側が差し込む） */
+  showDrawing: (style: DrawingOptions['style']) => void = () => {};
   selectedWrap: string | null = null;
 
   constructor(private readonly c: Omit<Context, 'actions'>) {}
@@ -51,12 +54,17 @@ export class Actions {
   private put(part: Part, under: boolean): void {
     const chosen = this.c.store.selected;
     const near = chosen.length === 1 ? chosen[0] : undefined;
-    const nearIsBase = !!near && this.isBase(near);
+    const how = near ? this.relationTo(near, under, part.kind) : 'beside';
     let next: Project, message: string;
-    if (near && under && !nearIsBase) {
+    if (near && how === 'under') {
       next = ops.addUnder(this.p, part, near.id);
       message = `「${near.name}」の下に敷きました`;
-    } else if (near && nearIsBase && !under) {
+    } else if (near && how === 'top' && under && this.p.parts.some((q) => q.restsOn === near.id && !q.hidden)) {
+      // もう荷が載っているパレットに角材・松板を足すときは、荷との間に入れる
+      const between = ops.addBetween(this.p, part, near.id);
+      next = between ?? ops.addBeside(this.p, part);
+      message = between ? `「${near.name}」と荷の間に入れました` : `「${part.name}」を横に置きました。1 つでは荷を支えられないので、並べてから荷を載せてください`;
+    } else if (near && how === 'top') {
       next = ops.addOnTop(this.p, part, near.id);
       message = `「${near.name}」の上に載せました`;
     } else {
@@ -67,6 +75,13 @@ export class Actions {
     this.c.store.select([part.id]);
     this.frame(this.p.parts.length === 1);
     this.told('ok', message);
+  }
+  /** パレットはいちばん下、角材・松板はその上、製品はさらに上。資材どうしは横に置く。 */
+  private relationTo(near: Part, under: boolean, kind: string): 'under' | 'top' | 'beside' {
+    if (!this.isBase(near)) return under ? 'under' : 'beside';
+    if (!under) return 'top';
+    if (near.kind === 'pallet') return kind === 'pallet' ? 'beside' : 'top';
+    return kind === 'pallet' ? 'under' : 'beside';
   }
   /** 敷くためのもの（パレット・角材など）か */
   isBase(q: Part): boolean {
@@ -157,6 +172,21 @@ export class Actions {
       this.c.toasts.show('info', `「${i.name}」の登録を消しました。置いてある部品はそのままです`, { label: '元に戻す', run: () => void this.guard(() => this.c.library.replace(before)) });
     });
   }
+  exportLibrary(): Promise<void> {
+    return this.guard(async () => {
+      const path = await backend.libraryExport(this.c.library.items);
+      if (path) this.c.toasts.show('ok', `登録した資材 ${this.c.library.items.length} 件を書き出しました：${path}`);
+    });
+  }
+  importLibrary(): Promise<void> {
+    return this.guard(async () => {
+      const items = await backend.libraryImport();
+      if (!items) return;
+      const before = this.c.library.items;
+      const { added, updated } = await this.c.library.merge(items);
+      this.c.toasts.show('ok', `資材を読み込みました（追加 ${added} 件・上書き ${updated} 件）`, { label: '元に戻す', run: () => void this.guard(() => this.c.library.replace(before)) });
+    });
+  }
   addExtra(d: ExtraDraft, register: boolean): void {
     this.c.store.commit(addExtra(this.p, d));
     this.told('ok', `「${d.name}」を一覧に足しました`);
@@ -217,6 +247,15 @@ export class Actions {
   // ── まとめる・複製・隠す・消す ──
   group(): void { this.patchSelected({ group: newId() }); this.told('ok', 'まとめました。1 つ選ぶと全部動きます'); }
   ungroup(): void { this.patchSelected({ group: null }); this.told('ok', 'ばらしました'); }
+  makeRow(id: string, spec: RowSpec): void {
+    try {
+      const r = makeRow(this.p, id, spec);
+      this.c.store.commit(r.project);
+      this.c.store.select(r.ids);
+      this.frame();
+      this.told('ok', `${r.ids.length} 個を並べました`);
+    } catch (e) { this.fail(e); }
+  }
   duplicate(): void {
     const r = ops.duplicate(this.p, new Set(this.c.store.selection));
     if (!r.ids.length) return;

@@ -38,7 +38,7 @@ export function playwright() {
 export async function openApp(browser, url, core, { autosave = null, library = [], size = { width: 1366, height: 768 }, scale = 1 } = {}) {
   const ctx = await browser.newContext({ viewport: size, deviceScaleFactor: scale, locale: 'ja-JP' });
   const page = await ctx.newPage();
-  const log = { saved: null, exported: [], autosave, library, errors: [], toOpen: null };
+  const log = { saved: null, exported: [], autosave, library, errors: [], toOpen: null, shared: null };
   page.on('pageerror', (e) => log.errors.push(String(e)));
   page.on('console', (m) => { if (m.type() === 'error') log.errors.push(m.text()); });
   await page.exposeFunction('__tsumikiRaw', async (cmd, a) => {
@@ -48,6 +48,8 @@ export async function openApp(browser, url, core, { autosave = null, library = [
     if (cmd === 'open_project') { const r = await core.call('validate', log.toOpen); return r.err ? r : { ok: { path: 'C:\\work\\x.json', project: r.ok } }; }
     if (cmd === 'library_read') return { ok: log.library };
     if (cmd === 'library_write') { log.library = a.items; return { ok: null }; }
+    if (cmd === 'library_export') { log.shared = a.items; return { ok: 'C:\\work\\登録した資材.json' }; }
+    if (cmd === 'library_import') return core.call('library_check', log.shared);
     if (cmd === 'export_drawing') { log.exported.push(a.file); return { ok: `C:\\work\\out.${a.file.format}` }; }
     if (cmd === 'autosave_write') { log.autosave = a.project; return { ok: null }; }
     if (cmd === 'autosave_read') return { ok: log.autosave };

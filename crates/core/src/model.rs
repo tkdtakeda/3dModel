@@ -8,7 +8,8 @@ pub type Params = BTreeMap<String, f64>;
 pub type Contours = Vec<Vec<[f64; 2]>>;
 
 /// 2：使用資材（material・extras・quantity）を追加
-pub const FILE_VERSION: u32 = 2;
+/// 3：作業手順（steps）を追加
+pub const FILE_VERSION: u32 = 3;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -29,6 +30,26 @@ pub struct Project {
     /// 梱包数。使用資材の合計に掛ける。
     #[serde(default = "one")]
     pub quantity: u32,
+    /// 作業手順のうち、人が直したもの。直していなければ空で、3D から割り出す。
+    #[serde(default)]
+    pub steps: Vec<Step>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Step {
+    pub id: String,
+    /// この手順で加える部品・包紙・資材。空なら、人が足した手順。
+    #[serde(default)]
+    pub members: Vec<String>,
+    /// 作業の文。空なら、割り出した文を使う。
+    #[serde(default)]
+    pub text: String,
+    /// 注意点
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub sample: bool,
 }
 
 fn one() -> u32 {

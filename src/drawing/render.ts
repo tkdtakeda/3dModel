@@ -1,5 +1,5 @@
 /** Rust が決めた図形を SVG にする。印刷・保存でも同じものを使う。 */
-import type { Page } from '../core/types';
+import type { DrawItem, Page } from '../core/types';
 import { s } from '../ui/dom';
 
 const INK = '#1b2733';
@@ -25,8 +25,9 @@ export function stackPages(pages: SVGSVGElement[], size: Page, gap = 0): SVGSVGE
   return out;
 }
 
-/** `image` は、3D 画像を入れる場所に置く画像（data URL） */
-export function renderPage(d: Page, image = ''): SVGSVGElement {
+type ImageItem = Extract<DrawItem, { t: 'image' }>;
+/** `shoot` は、3D 画像を入れる場所に置く画像（data URL）を作る */
+export function renderPage(d: Page, shoot: (i: ImageItem) => string): SVGSVGElement {
   const svg = sheet(d.width, d.height);
   svg.append(s('rect', { x: 0, y: 0, width: d.width, height: d.height, fill: '#fff' }));
   // 線は種類ごとに 1 本のパスにまとめる（数千本でも軽く動く）
@@ -39,7 +40,8 @@ export function renderPage(d: Page, image = ''): SVGSVGElement {
       list.push(`M${n(i.p[0])} ${n(i.p[1])}L${n(i.p[2])} ${n(i.p[3])}`);
       paths.set(i.c, list);
     } else if (i.t === 'arrow') arrows += `M${n(i.p[0])} ${n(i.p[1])}L${n(i.p[2])} ${n(i.p[3])}L${n(i.p[4])} ${n(i.p[5])}Z`;
-    else if (i.t === 'image') { if (image) svg.append(s('image', { x: n(i.x), y: n(i.y), width: n(i.w), height: n(i.h), href: image })); } else if (i.t === 'circle') {
+    else if (i.t === 'image') svg.append(s('image', { x: n(i.x), y: n(i.y), width: n(i.w), height: n(i.h), href: shoot(i) }));
+    else if (i.t === 'circle') {
       const st = STROKES[i.c];
       rest.push(s('circle', { cx: n(i.x), cy: n(i.y), r: n(i.r), fill: i.c === 'dot' ? st.stroke : '#fff', stroke: st.stroke, 'stroke-width': st.w }));
     } else {

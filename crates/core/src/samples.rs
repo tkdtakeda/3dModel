@@ -1,5 +1,5 @@
 //! サンプル。乱数は使わず、いつ読み込んでも同じものが出る。
-use crate::model::{Contours, Extra, Material, Meta, Part, Project, Reveal, Wrap, FILE_VERSION};
+use crate::model::{Contours, Extra, Material, Meta, Part, Project, Reveal, Step, Wrap, FILE_VERSION};
 use crate::shapes;
 use glam::DQuat;
 use serde::Serialize;
@@ -182,7 +182,20 @@ pub fn build(id: &str) -> Option<Project> {
         "plates" => (vec![extra("乾燥剤", "", 4, "D-100", "個", ""), extra("角当て（紙）", "50×50×1000", 8, "K-5050", "本", "上下の角"), extra("PPバンド", "幅 15.5", 3, "", "本", "")], 5),
         _ => (vec![], 1),
     };
-    Some(Project { version: FILE_VERSION, name: title.into(), meta: Meta::default(), parts, wraps, measures: vec![], extras, quantity })
+    // 手順の文と順番を直し、注意点と自分の手順を足した例
+    let step = |id: &str, member: &str, text: &str, note: &str| Step { id: id.into(), members: if member.is_empty() { vec![] } else { vec![member.into()] }, text: text.into(), note: note.into(), sample: true };
+    let steps = match id {
+        "plates" => vec![
+            step("s-step-pack", "s-pack0", "", "角をそろえ、折り込みはテープで 2 か所留める"),
+            step("s-step-dry", "s-乾燥剤", "「乾燥剤」4 個を、包みの四すみに入れる", ""),
+            step("s-step-outer", "s-outer", "", ""),
+            step("s-step-corner", "s-角当て（紙）", "「角当て（紙）」8 本を、上下の角に当てる", ""),
+            step("s-step-band", "s-PPバンド", "「PPバンド」3 本で、パレットごと締める", "締めすぎて角をつぶさない"),
+            step("s-step-label", "", "正面に現品票を貼り、枚数を確かめる", ""),
+        ],
+        _ => vec![],
+    };
+    Some(Project { version: FILE_VERSION, name: title.into(), meta: Meta::default(), parts, wraps, measures: vec![], extras, quantity, steps })
 }
 
 #[cfg(test)]

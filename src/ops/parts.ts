@@ -170,6 +170,21 @@ export function putOnTop(p: Project, id: string, targetId: string): Project {
 }
 export const addOnTop = (p: Project, q: Part, targetId: string): Project => putOnTop(add(p, q), q.id, targetId);
 
+/** 相手と、その上に載っているものの間に差し込む。支えられないものが出るときは null。 */
+export function addBetween(p: Project, q: Part, targetId: string): Project | null {
+  const riders = p.parts.filter((o) => o.restsOn === targetId && !o.hidden);
+  let out = addOnTop(p, q, targetId);
+  const base = partById(out, q.id)!;
+  const height = place(base).max[1] - place(base).min[1];
+  for (const r of riders) {
+    const { gap, on } = dropOnto(shifted(r, [0, height + 1, 0]), [base]);
+    if (!on) return null;
+    out = shift(out, new Set([r.id]), [0, height + 1 - gap, 0]);
+    out = patchPart(out, r.id, { restsOn: q.id });
+  }
+  return out;
+}
+
 /** 相手の下にすべり込ませる。相手とその上に載っているものは、その分だけ持ち上がる。 */
 export function putUnder(p: Project, id: string, targetId: string): Project {
   const q = partById(p, id), t = partById(p, targetId);

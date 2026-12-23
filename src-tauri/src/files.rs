@@ -9,6 +9,7 @@ use tsumiki_core::model::UserError;
 use tsumiki_core::{api, pdf};
 
 const EXT: &str = "tsumiki.json";
+const LIB_EXT: &str = "tsumiki-materials.json";
 
 type Res<T> = Result<T, UserError>;
 
@@ -144,6 +145,37 @@ pub async fn library_read(app: AppHandle) -> Res<Vec<Value>> {
     read_library(&data_file(&app, "materials.json")?)
 }
 
+/// 登録した資材を、ほかの PC へ渡すファイルにする
+#[tauri::command]
+pub async fn library_export(app: AppHandle, items: Vec<Value>) -> Res<Option<String>> {
+    let Some(f) = app.dialog().file().set_title("登録した資材を書き出す").set_file_name(file_name("登録した資材", LIB_EXT)).add_filter("つみき3D の資材", &["json"]).blocking_save_file() else {
+        return Ok(None);
+    };
+    let path = f.into_path().map_err(|e| UserError::new(e.to_string()))?;
+    let text = serde_json::to_string_pretty(&serde_json::json!({ "tsumikiMaterials": 1, "items": items })).map_err(|e| UserError::new(e.to_string()))?;
+    write_safely(&path, text.as_bytes())?;
+    Ok(Some(path.to_string_lossy().into()))
+}
+
+#[tauri::command]
+pub async fn library_import(app: AppHandle) -> Res<Option<Value>> {
+    let Some(f) = app.dialog().file().set_title("登録した資材を読み込む").add_filter("つみき3D の資材", &["json"]).blocking_pick_file() else {
+        return Ok(None);
+    };
+    let path = f.into_path().map_err(|e| UserError::new(e.to_string()))?;
+    let text = std::fs::read_to_string(&path).map_err(|e| fail("開けませんでした", &path, e))?;
+    parse_library(&text).map(Some)
+}
+
+fn parse_library(text: &str) -> Res<Value> {
+    let v: Value = serde_json::from_str(text).map_err(|_| UserError::new("資材のファイルではないか、壊れています"))?;
+    match v["tsumikiMaterials"].as_u64() {
+        Some(1) => api::dispatch("library_check", v["items"].clone()),
+        Some(_) => Err(UserError::new("新しい版のつみき3Dで書き出されたファイルです。アプリを更新してください")),
+        None => Err(UserError::new("登録した資材のファイルではありません。部品棚の「書き出す」で作ったファイルを選んでください")),
+    }
+}
+
 fn read_library(path: &Path) -> Res<Vec<Value>> {
     if !path.exists() {
         return Ok(vec![]);
@@ -198,6 +230,16 @@ mod tests {
         let p = parse(&p.to_string()).unwrap();
         let marked: Vec<_> = p["parts"].as_array().unwrap().iter().filter(|q| !q["material"].is_null()).map(|q| q["name"].as_str().unwrap()).collect();
         assert_eq!(marked, ["パレット", "まくら木", "まくら木", "まくら木", "まくら木"]);
-        assert_eq!((p["quantity"].as_u64(), p["version"].as_u64()), (Some(1), Some(2)));
+        assert_eq!((p["quantity"].as_u64(), p["version"].as_u64()), (Some(1), Some(3)));
+    }
+
+    #[test]
+    fn shared_materials_are_checked_before_use() {
+        let file = |shape: &str| format!(r#"{{"tsumikiMaterials":1,"items":[{{"name":"松板","shape":{shape}}}]}}"#);
+        assert_eq!(parse_library(&file(r#"{"kind":"box","params":{"width":10,"depth":10,"height":10}}"#)).unwrap()[0]["name"], "松板");
+        assert!(parse_library(&file("null")).is_ok());
+        assert!(parse_library(&file(r#"{"kind":"なし"}"#)).is_err());
+        assert!(parse_library(&api::dispatch("sample", Value::from("coil-pack")).unwrap().to_string()).unwrap_err().message.contains("ではありません"));
+        assert!(parse_library(r#"{"tsumikiMaterials":2,"items":[]}"#).is_err());
     }
 }

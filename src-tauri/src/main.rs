@@ -24,6 +24,8 @@ fn main() {
             files::autosave_read,
             files::library_read,
             files::library_write,
+            files::library_export,
+            files::library_import,
         ])
         .run(tauri::generate_context!())
         .expect("つみき3D を起動できませんでした");

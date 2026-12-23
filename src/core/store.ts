@@ -4,7 +4,9 @@ import { emptyProject, type Project } from './types';
 export type Mode = 'model' | 'trace' | 'drawing';
 export type Topic = 'project' | 'selection' | 'mode' | 'view' | 'file';
 
-export interface ViewOptions { dims: boolean; seeThrough: boolean }
+/** 作業手順の途中の姿。`shown` だけを見せ、`fresh`（その手順で加えるもの）を目立たせる。 */
+export interface Focus { shown: ReadonlySet<string>; fresh: ReadonlySet<string> }
+export interface ViewOptions { dims: boolean; seeThrough: boolean; focus: Focus | null }
 
 const HISTORY = 100;
 
@@ -12,7 +14,7 @@ export class Store {
   project: Project = emptyProject();
   selection: ReadonlySet<string> = new Set();
   mode: Mode = 'model';
-  view: ViewOptions = { dims: true, seeThrough: false };
+  view: ViewOptions = { dims: true, seeThrough: false, focus: null };
   filePath: string | null = null;
   dirty = false;
 

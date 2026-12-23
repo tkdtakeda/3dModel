@@ -8,8 +8,8 @@ pub enum Item {
     Text { x: f64, y: f64, s: String, size: f64, anchor: &'static str, bold: bool, rot: f64 },
     Circle { x: f64, y: f64, r: f64, c: &'static str },
     Arrow { p: [f64; 6] },
-    /// 3D 画面の画像を入れる場所
-    Image { x: f64, y: f64, w: f64, h: f64 },
+    /// 3D 画面の画像を入れる場所。`step` があれば、その手順までの姿。
+    Image { x: f64, y: f64, w: f64, h: f64, step: Option<String> },
 }
 
 /// 紙 1 枚
@@ -39,6 +39,29 @@ pub fn ellipsis(s: &str, size: f64, width: f64) -> String {
         out.push(c);
     }
     out + "…"
+}
+
+/// 幅で折り返す。`lines` 行に入らない分は … にする。
+pub fn wrap_text(s: &str, size: f64, width: f64, lines: usize) -> Vec<String> {
+    let mut out = vec![String::new()];
+    let mut chars = s.trim().chars().peekable();
+    while let Some(c) = chars.peek().copied() {
+        let last = out.len() - 1;
+        let next = format!("{}{c}", out[last]);
+        // 行の頭に来ると読みにくい記号は、少しはみ出しても前の行に残す
+        if text_width(&next, size) > width && !"、。」）".contains(c) {
+            if out.len() == lines {
+                let rest: String = chars.collect();
+                out[last] = ellipsis(&format!("{}{rest}", out[last]), size, width);
+                break;
+            }
+            out.push(String::new());
+            continue;
+        }
+        out[last] = next;
+        chars.next();
+    }
+    out
 }
 
 impl Drawing {
@@ -85,7 +108,7 @@ impl Drawing {
                 Item::Text { x, y, .. } => vec![(*x, *y)],
                 Item::Circle { x, y, r, .. } => vec![(x - r, y - r), (x + r, y + r)],
                 Item::Arrow { p } => vec![(p[0], p[1])],
-                Item::Image { x, y, w, h } => vec![(*x, *y), (x + w, y + h)],
+                Item::Image { x, y, w, h, .. } => vec![(*x, *y), (x + w, y + h)],
             })
             .collect()
     }

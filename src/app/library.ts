@@ -30,5 +30,19 @@ export class Library {
     const old = this.items.find((i) => same(i, d));
     return this.replace(old ? this.items.map((i) => (i === old ? { ...d, id: old.id } : i)) : [...this.items, { ...d, id: newId() }]);
   }
+  /** ほかの PC で書き出した資材を合わせる。同じ名前・寸法・品番のものは、読み込んだ方にする。 */
+  async merge(drafts: Draft[]): Promise<{ added: number; updated: number }> {
+    const items = [...this.items];
+    let updated = 0;
+    for (const { name, size = '', code = '', unit = '個', note = '', shape = null } of drafts) {
+      const d: Draft = { name, size, code, unit, note, shape };
+      const i = items.findIndex((x) => same(x, d));
+      if (i < 0) items.push({ ...d, id: newId() });
+      else { items[i] = { ...d, id: items[i].id }; updated++; }
+    }
+    const added = items.length - this.items.length;
+    await this.replace(items);
+    return { added, updated };
+  }
   remove(id: string): Promise<void> { return this.replace(this.items.filter((i) => i.id !== id)); }
 }

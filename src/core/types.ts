@@ -51,7 +51,13 @@ export interface Project {
   extras: Extra[];
   /** 梱包数 */
   quantity: number;
+  /** 作業手順のうち、人が直したもの */
+  steps: Step[];
 }
+/** 人が直した手順。text が空なら割り出した文、members が空なら人が足した手順。 */
+export interface Step { id: string; members: string[]; text: string; note: string; sample: boolean }
+/** 画面と手順書に出す手順 */
+export interface StepView extends Step { auto: string; uses: string[]; needs: string[] }
 
 export interface ParamDef {
   key: string; label: string; unit: string; default: number; min: number; max: number; integer: boolean; hint: string;
@@ -77,14 +83,14 @@ export type DrawItem =
   | { t: 'text'; x: number; y: number; s: string; size: number; anchor: string; bold: boolean; rot: number }
   | { t: 'circle'; x: number; y: number; r: number; c: string }
   | { t: 'arrow'; p: [number, number, number, number, number, number] }
-  | { t: 'image'; x: number; y: number; w: number; h: number };
+  | { t: 'image'; x: number; y: number; w: number; h: number; step: string | null };
 export interface Page { width: number; height: number; items: DrawItem[] }
 export interface Drawing { pages: Page[]; warnings: string[] }
-export interface DrawingOptions { paper: 'A4' | 'A3'; style: 'drawing' | 'picture'; materials: boolean; showWrap: boolean; hiddenLines: boolean; reveal: boolean; date: string }
+export interface DrawingOptions { paper: 'A4' | 'A3'; style: 'drawing' | 'picture' | 'steps'; materials: boolean; showWrap: boolean; hiddenLines: boolean; reveal: boolean; date: string }
 
-export const FILE_VERSION = 2;
+export const FILE_VERSION = 3;
 export const emptyProject = (): Project => ({
-  version: FILE_VERSION, name: '無題', meta: { author: '', drawingNo: '', note: '' }, parts: [], wraps: [], measures: [], extras: [], quantity: 1,
+  version: FILE_VERSION, name: '無題', meta: { author: '', drawingNo: '', note: '' }, parts: [], wraps: [], measures: [], extras: [], quantity: 1, steps: [],
 });
 /** 今日の日付（例 2026-01-05） */
 export const today = (): string => {

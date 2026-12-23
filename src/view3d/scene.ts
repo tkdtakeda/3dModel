@@ -66,9 +66,9 @@ export class Stage {
 
   /**
    * 今見えている範囲を、指定の大きさの画像にする。縦横比が違っても、見えているものは切れない。
-   * `labels` は 3D の上に重ねる文字札。
+   * `labels` は 3D の上に重ねる文字札。`fit` があれば、向きはそのままで、その範囲がちょうど入る大きさにする。
    */
-  capture(w: number, ht: number, labels: { at: THREE.Vector3; text: string; color: string }[]): string {
+  capture(w: number, ht: number, labels: { at: THREE.Vector3; text: string; color: string }[], fit: { box: Box; floor: number } | null = null): string {
     const cam = this.camera.clone();
     const old = this.renderer.getSize(new THREE.Vector2()), ratio = this.renderer.getPixelRatio();
     const seen = (old.x - Math.min(SIDE_PX, old.x * 0.35)) / Math.max(old.y, 1);
@@ -76,6 +76,7 @@ export class Stage {
     cam.aspect = w / ht;
     cam.fov = THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(cam.fov / 2)) * Math.max(1, seen / cam.aspect)));
     cam.updateProjectionMatrix();
+    if (fit) this.frame(cam, fit.box);
     cam.updateMatrixWorld();
     const out = document.createElement('canvas');
     [out.width, out.height] = [w, ht];
@@ -84,12 +85,16 @@ export class Stage {
     g.fillRect(0, 0, w, ht);
     const grid = this.grid?.visible;
     if (this.grid) this.grid.visible = false;
+    const floor = this.floor.position.y;
+    // まだ下に何も敷いていない段階では、床を持ち上げて、置いてあるように見せる
+    if (fit) this.floor.position.y += fit.floor;
     try {
       this.renderer.setPixelRatio(1);
       this.renderer.setSize(w, ht, false);
       this.renderer.render(this.scene, cam);
       g.drawImage(this.renderer.domElement, 0, 0);
     } finally {
+      this.floor.position.y = floor;
       if (this.grid) this.grid.visible = grid ?? true;
       this.renderer.setPixelRatio(ratio);
       this.renderer.setSize(old.x, old.y);
@@ -114,6 +119,26 @@ export class Stage {
       g.fillText(text, x, y);
     }
     return out.toDataURL('image/jpeg', 0.92);
+  }
+
+  /** カメラの向きを保ったまま、範囲の 8 すみがちょうど入る位置と拡大率にする */
+  private frame(cam: THREE.PerspectiveCamera, b: Box): void {
+    const [lo, hi] = [new THREE.Vector3(...b.min), new THREE.Vector3(...b.max)];
+    const center = lo.clone().add(hi).multiplyScalar(0.5);
+    const dir = this.camera.position.clone().sub(this.controls.target).normalize();
+    cam.position.copy(center).addScaledVector(dir, (hi.distanceTo(lo) / 2 / Math.sin(THREE.MathUtils.degToRad(cam.fov / 2))) * 1.1);
+    cam.lookAt(center);
+    cam.updateMatrixWorld();
+    const pts = [0, 1, 2, 3, 4, 5, 6, 7].map((i) => new THREE.Vector3(i & 1 ? hi.x : lo.x, i & 2 ? hi.y : lo.y, i & 4 ? hi.z : lo.z).project(cam));
+    const range = (k: 'x' | 'y'): [number, number] => [Math.min(...pts.map((p) => p[k])), Math.max(...pts.map((p) => p[k]))];
+    const [x, y] = [range('x'), range('y')];
+    const zoom = 1.88 / Math.max(x[1] - x[0], y[1] - y[0]);
+    cam.zoom *= zoom;
+    // 見た目の中心を、画像の中心に合わせる
+    // （setViewOffset は渡した大きさで縦横比を決め直すので、元の比のまま渡す）
+    const [fw, fh] = [cam.aspect * 1000, 1000];
+    cam.setViewOffset(fw, fh, ((x[0] + x[1]) / 4) * zoom * fw, (-(y[0] + y[1]) / 4) * zoom * fh, fw, fh);
+    cam.updateProjectionMatrix();
   }
 
   private resize(): void {

@@ -177,3 +177,11 @@ kbd { font: inherit; font-size: var(--fs-s); padding: 1px 7px; border: 1px solid
 .stepper { display: flex; margin-left: auto; }
 .actions.gap { margin-top: var(--sp-3); }
 .cards .row .card { min-width: 0; }
+
+/* 作業手順・資材の共有 */
+.step-nav { display: flex; align-items: center; justify-content: space-between; margin-bottom: var(--sp-2); }
+.stack { display: grid; gap: var(--sp-2); margin-top: var(--sp-3); }
+.share { display: flex; gap: var(--sp-2); margin-top: var(--sp-2); }
+.share .btn { flex: 1; }
+.steps { margin-top: var(--sp-3); }
+.steps .row-text > * { white-space: normal; }

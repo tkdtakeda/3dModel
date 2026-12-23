@@ -1,6 +1,6 @@
 //! 画面からの唯一の入口。命令の名前と JSON を受け取り、JSON を返す。
 use crate::model::{Contours, Params, Part, Project, Res, UserError, Wrap};
-use crate::{bom, drawing, excel, outline, samples, shapes, wrap};
+use crate::{bom, drawing, excel, guide, outline, samples, shapes, wrap};
 use base64::Engine;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -28,6 +28,13 @@ struct WrapArg {
     #[serde(default)]
     wraps: Vec<Wrap>,
     wrap: Wrap,
+}
+/// ほかの PC で書き出した「登録した資材」1 件。形は計算できることまで確かめる。
+#[derive(Deserialize)]
+struct LibraryArg {
+    name: String,
+    #[serde(default)]
+    shape: Option<MeshArg>,
 }
 #[derive(Deserialize)]
 struct ExcelArg {
@@ -70,13 +77,29 @@ pub fn dispatch(cmd: &str, payload: Value) -> Res<Value> {
         "wrap" => {
             let a: WrapArg = arg(payload)?;
             let r = wrap::wrap(&a.parts, &a.wraps, &a.wrap)?;
-            Ok(json!({ "info": r.info, "mesh": ret(r.paper.solid.to_out())?, "clear": if r.paper.clear.pos.is_empty() { Value::Null } else { ret(r.paper.clear.to_out())? } }))
+            Ok(json!({ "info": r.info, "mesh": ret(r.paper.solid.to_out())?, "clear": if r.paper.clear.pos.is_empty() { Value::Null } else { ret(r.paper.clear.to_out())? },
+                // 中身を見せているときの、閉じた姿（作業手順で使う）
+                "closed": if a.wrap.reveal.mode == "none" { Value::Null } else { ret(r.plain.to_out())? } }))
         }
         "drawing" => {
             let a: DrawingArg = arg(payload)?;
             ret(drawing::make(&a.project, &a.options)?)
         }
         "materials" => ret(bom::list(&arg(payload)?)?),
+        "steps" => ret(guide::list(&arg(payload)?)?),
+        "library_check" => {
+            let items: Vec<Value> = arg(payload)?;
+            for v in &items {
+                let i: LibraryArg = arg(v.clone())?;
+                if i.name.trim().is_empty() {
+                    return Err(UserError::new("名前のない資材が入っています"));
+                }
+                if let Some(s) = i.shape {
+                    shapes::resolve(&s.kind, &s.params, &s.contours).map_err(|e| UserError::new(format!("「{}」の形が正しくありません：{}", i.name, e.message)))?;
+                }
+            }
+            ret(items)
+        }
         "materials_xlsx" => {
             let a: ExcelArg = arg(payload)?;
             let book = excel::materials(&a.project, &bom::list(&a.project)?, &a.date)?;

@@ -86,7 +86,8 @@ export class Annotations {
     this.size.begin();
     const chosen = this.store.selected.filter((p) => !p.hidden);
     const parts = chosen.length ? chosen : this.store.project.parts.filter((p) => !p.hidden);
-    const b = this.store.view.dims ? boundsOf(parts) : null;
+    // 手順の途中の姿では、全体の寸法は出さない
+    const b = this.store.view.dims && !this.store.view.focus ? boundsOf(parts) : null;
     if (b) this.box(b, chosen.length ? '' : '全体 ');
     this.size.end();
   }
@@ -107,7 +108,7 @@ export class Annotations {
 
   private drawMeasures(): void {
     this.measured.begin();
-    for (const m of this.store.project.measures) this.measure(this.measured, V(m.a), V(m.b));
+    for (const m of this.store.view.focus ? [] : this.store.project.measures) this.measure(this.measured, V(m.a), V(m.b));
     this.measured.end();
   }
   private measure(to: Marks, a: THREE.Vector3, b: THREE.Vector3): void {

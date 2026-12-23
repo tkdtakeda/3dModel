@@ -12,7 +12,7 @@ pub fn compose(project: &Project, opt: &Options, bom: Option<&Bom>) -> Vec<Drawi
     d.rect("frame", MARGIN, MARGIN, width - MARGIN * 2., high - MARGIN * 2.);
     d.line("frame", cx, MARGIN, cx, high - MARGIN);
     // 画像の中身は画面側が入れる
-    d.items.push(Item::Image { x: MARGIN + 1., y: MARGIN + 1., w: cx - MARGIN - 2., h: high - MARGIN * 2. - 2. });
+    d.items.push(Item::Image { x: MARGIN + 1., y: MARGIN + 1., w: cx - MARGIN - 2., h: high - MARGIN * 2. - 2., step: None });
     let bottom = title_block(&mut d, project, opt, None, cx, high - MARGIN, col);
     let (x, w, mut y) = (cx + 3., col - 6., MARGIN + 3.);
     let mut more = vec![];
