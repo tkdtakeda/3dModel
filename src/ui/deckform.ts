@@ -2,7 +2,7 @@
 import type { Context } from '../app/context';
 import type { UserError } from '../core/backend';
 import type { Deck, DeckLayer } from '../core/types';
-import { newLayer } from '../ops/decks';
+import { grooveLayer, newLayer } from '../ops/decks';
 import { button, h, icon, mm, setEnabled } from './dom';
 import { NumberField, Segment, TextField, Toggle } from './fields';
 
@@ -42,8 +42,8 @@ export function deckForm(c: Context, id: string): { size: HTMLElement; layers: H
     const setWidths = (widths: number[], merge = ''): void => { kept = widths; change(l.id, { widths }, merge); };
     /** 本数を変えたとき、決めてある幅は残し、増えた分は最後と同じ幅にする */
     const refit = (count: number): number[] => (now().widths.length ? Array.from({ length: Math.min(count, 60) }, (_, k) => kept[k] ?? kept.at(-1) ?? now().width) : []);
-    const n = (key: 'count' | 'width' | 'height' | 'top' | 'span' | 'groove' | 'grooveDepth', label: string, extra = {}): NumberField => {
-      const f = new NumberField({ key: `layer-${key}`, label, unit: key === 'count' ? '本' : 'mm', min: key === 'span' || key === 'top' ? 0 : key === 'grooveDepth' ? 0.1 : 1, max: 10000, integer: key === 'count', ...extra, onInput: (v) => change(l.id, { [key]: v, ...(key === 'count' ? { widths: refit(v) } : {}) }, key) });
+    const n = (key: 'count' | 'width' | 'height' | 'top' | 'span', label: string, extra = {}): NumberField => {
+      const f = new NumberField({ key: `layer-${key}`, label, unit: key === 'count' ? '本' : 'mm', min: key === 'span' || key === 'top' ? 0 : 1, max: 10000, integer: key === 'count', ...extra, onInput: (v) => change(l.id, { [key]: v, ...(key === 'count' ? { widths: refit(v) } : {}) }, key) });
       fields.set(`${l.id}:${key}`, f);
       return f;
     };
@@ -69,14 +69,10 @@ export function deckForm(c: Context, id: string): { size: HTMLElement; layers: H
       }
       eachFields.forEach((f, k) => f.set(x.widths[k]));
     };
-    // ── バンドを通す溝（いちばん下の段だけ） ──
-    const slot = new Toggle('下の面に、バンドを通す溝を付ける', (v) => change(l.id, { groove: v ? 30 : 0 }));
-    const slotW = n('groove', '溝の幅', { hint: 'バンドより広く' }), slotD = n('grooveDepth', '溝の深さ');
-    const slotBox = h('div', { class: 'grid2' }, slotW.el, slotD.el);
     const swap = (by: -1 | 1): void => { const next = [...all]; [next[i], next[i + by]] = [next[i + by], next[i]]; reorder(next); };
     const tool = (ic: string, title: string, run: () => void, off: boolean): HTMLElement => h('button', { type: 'button', class: 'icon-btn small', title, 'aria-label': `${l.name}を${title}`, disabled: off, onclick: run }, icon(ic));
     const text = h('span', { class: 'row-text' });
-    const body = h('div', { class: 'deck-body', 'data-form': '' }, h('div', { class: 'grid2' }, count.el, w.el, t.el, span.el), each.el, eachBox, dir.el, section.el, top.el, slot.el, slotBox, name.el);
+    const body = h('div', { class: 'deck-body', 'data-form': '' }, h('div', { class: 'grid2' }, count.el, w.el, t.el, span.el), each.el, eachBox, dir.el, section.el, top.el, name.el);
     const head = h('button', { type: 'button', class: 'row-main', 'data-layer': l.id, 'aria-expanded': 'false', onclick: () => { open = open === l.id ? null : l.id; toggles.forEach((f) => f()); } }, h('span', { class: 'dot', style: '--c:#e0c08a' }, String(i + 1)), text);
     const el = h('div', { class: 'deck-layer' }, h('div', { class: 'row' }, head, tool('fa-arrow-up', '上の段へ', () => swap(-1), i === 0), tool('fa-arrow-down', '下の段へ', () => swap(1), i === all.length - 1), tool('fa-xmark', '外す', () => reorder(all.filter((x) => x.id !== l.id)), all.length < 2)), body);
     toggles.push(() => { body.hidden = open !== l.id; head.setAttribute('aria-expanded', String(open === l.id)); });
@@ -85,16 +81,14 @@ export function deckForm(c: Context, id: string): { size: HTMLElement; layers: H
       count.set(x.count); w.set(x.width); t.set(x.height); top.set(x.top); span.set(x.span); name.set(x.name); dir.set(x.dir); section.set(x.section);
       top.el.hidden = x.section !== 'wedge';
       drawEach(x);
-      const lowest = i === all.length - 1 && x.section === 'box';
-      slot.el.hidden = !lowest; slotBox.hidden = !lowest || !x.groove;
-      slot.set(x.groove > 0); if (x.groove) slotW.set(x.groove); slotD.set(x.grooveDepth);
-      text.replaceChildren(h('b', {}, `${x.name} × ${x.count}`), h('small', {}, `${x.dir === 'x' ? '左右' : '前後'}向き　幅${x.widths.length === x.count ? [...new Set(x.widths)].map(mm).join('・') : mm(x.width)} 高さ${mm(x.height)}${x.section === 'wedge' ? ' 台形' : x.groove && i === all.length - 1 ? ' 溝付き' : ''}`));
+      text.replaceChildren(h('b', {}, `${x.name} × ${x.count}`), h('small', {}, `${x.dir === 'x' ? '左右' : '前後'}向き　幅${x.widths.length === x.count ? [...new Set(x.widths)].map(mm).join('・') : mm(x.width)} 高さ${mm(x.height)}${x.section === 'wedge' ? ' 台形' : x.groove && x.id === grooveLayer(deck()).id ? ' 溝付き' : ''}`));
     });
     return el;
   };
   let toggles: (() => void)[] = [];
   const add = button('いちばん上に段を足す', 'fa-plus', () => { const d = deck(), l = newLayer(d); open = l.id; reorder([l, ...d.layers]); }, 'btn wide');
   const layers = h('div', {}, h('p', { class: 'tip' }, '上の段から順に並んでいます。段を押すと、本数や断面を変えられます。'), rows, add,
+    button('バンドを通す溝を変える', 'fa-link', () => c.actions.openPanel('finish'), 'btn wide'),
     h('p', { class: 'tip' }, '1 本だけ直すときは「…」の「ばらす」を使います。ばらした後は、ここからは直せません。'));
 
   // ── 数え方 ──

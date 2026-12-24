@@ -97,7 +97,7 @@ details[open] > summary .chev { transform: rotate(90deg); }
 .note.warn { background: var(--color-warn-soft); color: var(--color-warn); }
 .note.error { background: var(--color-error-soft); color: var(--color-error); }
 .note.info { background: var(--color-primary-soft); color: var(--color-primary-strong); }
-.toasts { position: fixed; left: 50%; top: 104px; transform: translateX(-50%); display: grid; gap: var(--sp-2); justify-items: center; z-index: 20; pointer-events: none; }
+.toasts { position: fixed; left: 50%; bottom: 76px; transform: translateX(-50%); display: grid; gap: var(--sp-2); justify-items: center; z-index: 20; pointer-events: none; }
 .toast { pointer-events: auto; display: flex; align-items: center; gap: var(--sp-3); padding: var(--sp-2) var(--sp-3); background: var(--color-surface); border-radius: var(--radius-m); box-shadow: var(--shadow-m); border-left: 4px solid var(--color-primary); max-width: 70vw; animation: rise var(--time-slow); overflow-wrap: anywhere; }
 .toast.ok { border-color: var(--color-ok); } .toast.ok > i { color: var(--color-ok); }
 .toast.info > i { color: var(--color-primary); }
@@ -189,7 +189,16 @@ kbd { font: inherit; font-size: var(--fs-s); padding: 1px 7px; border: 1px solid
 /* ── 手作りの台・バンド ── */
 .grid2 > .span { grid-column: 1 / -1; }
 .segment-field.bad .field-note, .span.bad .field-note { color: var(--color-error); }
-.actions.two { grid-template-columns: 1fr 1fr; }
 .deck-layers { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-1); margin-bottom: var(--sp-2); }
 .deck-layer { border: 1px solid var(--color-line); border-radius: var(--radius-s); }
 .deck-body { padding: var(--sp-2); border-top: 1px solid var(--color-line); }
+
+/* ── 溝：断面の絵と入り切り ── */
+.groove { padding: var(--sp-2) 0; border-bottom: 1px solid var(--color-line); }
+.groove-head { display: flex; align-items: center; gap: var(--sp-3); }
+.groove-head .tip, .groove-head .toggle { margin: 0; }
+.groove-box { flex: none; width: 84px; background: var(--color-sunken); border-radius: var(--radius-s); }
+.groove-pic { display: block; width: 100%; }
+.groove-wood { fill: #e0c08a; stroke: #8a6a35; stroke-width: 1; }
+.groove-band { fill: #d99a00; }
+.groove-pair .range { margin-top: calc(-1 * var(--sp-1)); }

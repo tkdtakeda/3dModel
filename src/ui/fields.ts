@@ -174,13 +174,14 @@ export class RangeField {
   readonly el: HTMLElement;
   private readonly input: HTMLInputElement;
   private readonly label: HTMLElement;
-  constructor(key: string, label: string, min: number, max: number, onInput: (v: number) => void) {
+  constructor(key: string, label: string, min: number, max: number, onInput: (v: number) => void, step = 5) {
     const id = `r-${key}-${Math.random().toString(36).slice(2, 7)}`;
-    this.input = h('input', { id, type: 'range', min, max, step: 5, 'data-field': '' });
+    this.input = h('input', { id, type: 'range', min, max, step, 'data-field': '' });
     this.input.addEventListener('input', () => onInput(Number(this.input.value)));
     this.label = h('label', { for: id }, label);
     this.el = h('div', { class: 'field range', 'data-key': key }, this.label, this.input);
   }
+  limit(max: number): void { this.input.max = String(max); }
   set(v: number, label?: string): void {
     if (Number(this.input.value) !== v) this.input.value = String(v);
     if (label) this.label.textContent = label;

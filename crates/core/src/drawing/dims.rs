@@ -10,11 +10,19 @@ const MAX_BREAKS: usize = 8;
 
 /// 見える端の位置を小さい順に並べたもの。寸法線の区切りになる。
 /// 小分けの包みは、いつも 1 つの塊とみなす（1 包みの大きさは部品表に出る）。
+/// 穴の中に入れた袋などは外から見えないので、区切りにしない。
 /// それでも多すぎるときは、まとめた部品も塊とみなす。
 pub fn breaks(project: &Project, bodies: &[Body], coord: impl Fn(DVec3) -> f64) -> (Vec<f64>, bool) {
+    let tucked = |i: usize, b: &Body| {
+        let (lo, hi) = b.mesh.bounds();
+        project.parts[i].kind == "box" && b.material && bodies.iter().any(|o| {
+            let (a, z) = o.mesh.bounds();
+            o.part.is_some_and(|k| k != i && project.parts[k].kind == "tube") && a.cmple(lo + 0.5).all() && z.cmpge(hi - 0.5).all()
+        })
+    };
     let ends = |merge: bool| {
         let mut spans: Vec<(Option<&str>, f64, f64)> = vec![];
-        for (b, i) in bodies.iter().filter_map(|b| b.part.map(|i| (b, i))) {
+        for (b, i) in bodies.iter().filter_map(|b| b.part.map(|i| (b, i))).filter(|(b, i)| !tucked(*i, b)) {
             let group = project.parts[i].group.as_deref().filter(|g| merge || project.wraps.iter().any(|w| w.set.as_deref() == Some(*g)));
             let (lo, hi) = b.mesh.bounds();
             let (lo, hi) = (coord(lo), coord(hi));

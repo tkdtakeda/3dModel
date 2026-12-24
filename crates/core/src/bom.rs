@@ -123,7 +123,7 @@ pub fn of(project: &Project, pick: impl Fn(&str) -> bool) -> Res<Bom> {
     for f in project.finishes.iter().filter(|f| pick(&f.id)) {
         if f.pick(&project.parts).is_empty() { continue }
         let made = finish::make(&project.parts, &project.wraps, f).map_err(|e| UserError::new(format!("「{}」を計算できません：{}", f.name, e.message)))?;
-        if made.pieces.is_empty() { out.warnings.push(format!("「{}」は掛けられないため、数に入れていません。「締める」で確かめてください", f.name)) }
+        if made.pieces.is_empty() { out.warnings.push(format!("「{}」は掛けられないため、数に入れていません。「仕上げ」で確かめてください", f.name)) }
         for p in &made.pieces {
             out.add(finish::key(f, p), &f.name, p.size.clone(), &finish::material(f), p.count).finishes.push(f.id.clone());
         }

@@ -136,16 +136,23 @@ fn tower() -> Project {
         parts.push(part(&format!("s-bar{i}"), "角棒", "box", &[("width", 45.), ("depth", length), ("height", 45.)], [x, 432.5, 0.]).color("#c99d63").used("W-4545", "本").on("s-coil0"));
     }
     parts.push(coil("s-coil1", 605., "s-bar0"));
-    let (mut lid, top) = made("s-lid", "八角の木の蓋", 3, (1100., 1100.), 755.);
+    parts.push(part("s-dry", "乾燥剤", "box", &[("width", 150.), ("depth", 100.), ("height", 25.)], [0., 122.5, 0.]).color("#e8f1f6").used("", "袋").on("s-base-board-4"));
+    // 上蓋の桟は枕木と同じ位置。溝も上下でそろう
+    let mut top = Deck { id: "s-lid".into(), name: "八角の木の蓋".into(), as_one: true, sample: true, ..deck::presets().remove(3).deck };
+    top.layers[0].groove = 30.;
+    let mut lid = top.build().expect("サンプルの蓋は正しいこと");
+    for p in &mut lid { p.pos[1] += 755. }
     for p in lid.iter_mut().filter(|p| p.rests_on.is_none()) { p.rests_on = Some("s-coil1".into()) }
     parts.extend(lid);
     let mut bore = finish("s-bore", "コイルのバンド", "band");
     (bore.way, bore.count, bore.angle) = ("bore".into(), 3, 30.);
     let mut over = finish("s-over", "PPバンド", "band");
     over.dir = "z".into();
+    let mut label = finish("s-label", "取扱注意ラベル", "label");
+    (label.text, label.spot) = ("取扱注意".into(), [0.5, 0.2]);
     let mut bag = finish("s-bag", "透明ビニール", "cover");
     bag.hem = "floor".into();
-    project(parts, vec![], vec![base, top], vec![bore, over, bag])
+    project(parts, vec![], vec![base, top], vec![bore, label, over, bag])
 }
 
 fn cradle() -> Project {

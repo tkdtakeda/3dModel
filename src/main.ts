@@ -22,6 +22,7 @@ import { measurePanel } from './ui/panels/measure';
 import { samplesPanel } from './ui/panels/samples';
 import { stepsPanel } from './ui/panels/steps';
 import { shelfPanel } from './ui/panels/shelf';
+import { flowBar } from './ui/flow';
 import { finishPanel } from './ui/panels/finish';
 import { wrapPanel } from './ui/panels/wrap';
 import { applySavedDensity, settingsPanel } from './ui/settings';
@@ -32,7 +33,7 @@ import { Interaction } from './view3d/interaction';
 import { FinishLayer, PartsLayer, WrapLayer } from './view3d/layers';
 import { Stage, type Side } from './view3d/scene';
 
-const HINT = 'ドラッグ：部品を動かす　／　何もない所をドラッグ：見る向きを回す　／　右ドラッグ：ずらす　／　ホイール：拡大';
+const HINT = 'ドラッグ：動かす・見回す　／　右ドラッグ：ずらす　／　ホイール：拡大';
 const AUTOSAVE_MS = 800;
 
 async function start(root: HTMLElement): Promise<void> {
@@ -98,13 +99,14 @@ async function start(root: HTMLElement): Promise<void> {
   const dims = button('寸法', 'fa-ruler-combined', () => store.setView({ dims: !store.view.dims }), 'tool');
   const through = button('紙を透かす', 'fa-glasses', () => store.setView({ seeThrough: !store.view.seeThrough }), 'tool');
   const inside = button('中身を見せる', 'fa-box-open', () => actions.toggleInside(), 'tool', '紙の角を切り取って中を見せます。見せ方は「包む」で選べます');
+  const flow = flowBar(c);
   const hint = h('div', { class: 'hint', role: 'status' });
   interaction.onHint = (t) => { hint.textContent = t ?? HINT; hint.classList.toggle('active', !!t); };
   interaction.onHint(null);
   const empty = h('div', { class: 'stage-message' }, h('b', {}, 'まだ部品がありません'), h('div', { class: 'actions' },
     button('部品を置く', 'fa-cubes', () => openPanel('shelf'), 'tile'), button('写真・図面から', 'fa-draw-polygon', () => traceButton.click(), 'tile'), button('サンプルを見る', 'fa-flask', () => openPanel('samples'), 'tile')));
   const inspectorHost = h('aside', { class: 'side inspector', hidden: true });
-  view.append(inspectorHost, empty, h('div', { class: 'view-tools' }, dims, through, inside, h('span', { class: 'sep' }), side('iso', 'fa-cube', 'ななめ'), side('front', 'fa-square', '正面'), side('top', 'fa-arrows-down-to-line', '上'), side('right', 'fa-arrow-right-to-bracket', '右'), h('span', { class: 'sep' }), button('全体', 'fa-expand', () => stage.look('keep', wraps.bounds()), 'tool')), hint);
+  view.append(inspectorHost, empty, h('div', { class: 'view-tools' }, dims, through, inside, h('span', { class: 'sep' }), side('iso', 'fa-cube', 'ななめ'), side('front', 'fa-square', '正面'), side('top', 'fa-arrows-down-to-line', '上'), side('right', 'fa-arrow-right-to-bracket', '右'), h('span', { class: 'sep' }), button('全体', 'fa-expand', () => stage.look('keep', wraps.bounds()), 'tool')), h('div', { class: 'stage-top' }, flow, hint));
 
   const refresh = (): void => {
     empty.hidden = store.project.parts.length > 0;

@@ -207,6 +207,31 @@ export class WrapLayer {
   }
 }
 
+/** ラベルの絵：文字を、枠に入るいちばん大きな字で書く */
+function labelMaterial(f: Finish): THREE.MeshStandardMaterial {
+  const cv = document.createElement('canvas');
+  const k = 768 / Math.max(f.width, f.height);
+  [cv.width, cv.height] = [Math.max(32, Math.round(f.width * k)), Math.max(32, Math.round(f.height * k))];
+  const g = cv.getContext('2d')!, line = Math.max(6, Math.min(cv.width, cv.height) * 0.05);
+  g.fillStyle = '#ffffff'; g.fillRect(0, 0, cv.width, cv.height);
+  g.strokeStyle = f.color; g.lineWidth = line * 2; g.strokeRect(0, 0, cv.width, cv.height);
+  const room = [cv.width - line * 4, cv.height - line * 4], text = [...f.text.trim()];
+  let best = { size: 0, rows: [''] };
+  for (let n = 1; n <= Math.min(5, text.length); n++) {
+    const per = Math.ceil(text.length / n), rows = Array.from({ length: Math.ceil(text.length / per) }, (_, i) => text.slice(i * per, (i + 1) * per).join(''));
+    g.font = '700 100px sans-serif';
+    const size = Math.min((room[0] / Math.max(...rows.map((r) => g.measureText(r).width))) * 100, room[1] / rows.length / 1.15);
+    // 折り返すのは、はっきり大きくなるときだけ
+    if (size > best.size * 1.15) best = { size, rows };
+  }
+  g.fillStyle = '#1c2733'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = `700 ${best.size}px sans-serif`;
+  best.rows.forEach((r, i) => g.fillText(r, cv.width / 2, cv.height / 2 + (i - (best.rows.length - 1) / 2) * best.size * 1.15));
+  const map = new THREE.CanvasTexture(cv);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 8;
+  return new THREE.MeshStandardMaterial({ map, roughness: 0.8 });
+}
+
 type FinishState = { result: FinishResult | null; error: UserError | null };
 interface FinishArg { parts: Part[]; wraps: Wrap[]; finish: Finish }
 
@@ -241,7 +266,7 @@ export class FinishLayer {
     this.look();
   }
   private clear(g: THREE.Group): void {
-    for (const c of g.children as (THREE.Mesh | THREE.LineSegments)[]) { c.geometry.dispose(); (c.material as THREE.Material).dispose(); }
+    for (const c of g.children as (THREE.Mesh | THREE.LineSegments)[]) { c.geometry.dispose(); const m = c.material as THREE.MeshStandardMaterial; m.map?.dispose(); m.dispose(); }
     g.clear();
   }
   private make(id: string) {
@@ -253,6 +278,19 @@ export class FinishLayer {
       run: latestOnly((a: FinishArg) => backend.core<FinishResult>('finish', a), (result, { finish }) => {
         if (!this.items.has(id)) return;
         this.clear(group);
+        if (finish.kind === 'label') {
+          const paper = labelMaterial(finish);
+          for (const d of result.decals) {
+            const g = new THREE.BufferGeometry();
+            g.setAttribute('position', new THREE.Float32BufferAttribute(d.positions, 3));
+            g.setAttribute('uv', new THREE.Float32BufferAttribute(d.uvs, 2));
+            g.setIndex(d.indices);
+            g.computeVertexNormals();
+            group.add(new THREE.Mesh(g, paper));
+          }
+          done({ result, error: null });
+          return;
+        }
         const g = toGeometries(result.mesh);
         const cover = finish.kind === 'cover';
         const solid = new THREE.Mesh(g.solid, new THREE.MeshStandardMaterial({ color: finish.color, roughness: cover ? 0.15 : 0.6, side: THREE.DoubleSide, transparent: cover, opacity: cover ? 0.24 : 1, depthWrite: !cover }));
@@ -278,7 +316,8 @@ export class FinishLayer {
       group.visible = !!f && !f.hidden && (!focus || focus.shown.has(id));
       if (!f) continue;
       const solid = group.children[0] as THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial> | undefined;
-      solid?.material.color.set(f.color);
+      // ラベルの色は絵に入っているので、紙は白のまま
+      solid?.material.color.set(f.kind === 'label' ? '#ffffff' : f.color);
       if (focus && !focus.fresh.has(id)) solid?.material.color.lerp(PALE, 0.6);
     }
     this.stage.render();

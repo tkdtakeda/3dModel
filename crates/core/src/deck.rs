@@ -24,7 +24,8 @@ pub struct Layer {
     /// 1 本ずつ決めた幅（奥から、または左から）。本数と合わなければ、すべて `width`。
     #[serde(default)]
     pub widths: Vec<f64>,
-    /// 下の面の、長さ方向の溝の幅（0 は溝なし）と深さ。いちばん下の段だけに付ける。
+    /// バンドを通す、長さ方向の溝の幅（0 は溝なし）と深さ。
+    /// 台はいちばん下の段の下の面、蓋はいちばん上の段の上の面に付ける。
     #[serde(default)]
     pub groove: f64,
     #[serde(default)]
@@ -142,8 +143,9 @@ impl Deck {
                     let bias = self.ends == "bias";
                     let full = if bias { self.reach(l, (t.abs() - w / 2.).max(0.)) } else { plus.min(minus) };
                     let cut = |r: f64| if bias { (full - r).max(0.) } else { 0. };
-                    let groove = if level == 0 { l.groove } else { 0. };
-                    ("board", vec![("length", full * 2.), ("width", w), ("height", l.height), ("cutFront", cut(plus)), ("cutBack", cut(minus)), ("groove", groove), ("grooveDepth", l.groove_depth.max(0.1))])
+                    let top = self.place == "top";
+                    let groove = if level == if top { self.layers.len() - 1 } else { 0 } { l.groove } else { 0. };
+                    ("board", vec![("length", full * 2.), ("width", w), ("height", l.height), ("cutFront", cut(plus)), ("cutBack", cut(minus)), ("groove", groove), ("grooveDepth", l.groove_depth.max(0.1)), ("grooveSide", top as u8 as f64)])
                 };
                 let given = vals.into_iter().map(|(k, v)| (k.to_string(), (v * 1000.).round() / 1000.)).collect();
                 let (_, params) = shapes::resolve(kind, &given, &vec![]).map_err(|_| UserError::at(&format!("{}:width", l.id), format!("「{}」の端の材が短くなりすぎます。落とす角を小さくしてください", l.name)))?;
@@ -200,7 +202,7 @@ pub fn presets() -> Vec<DeckPreset> {
         DeckPreset { id: "square", icon: "fa-table-cells", summary: "板と枕木の 2 段", deck: deck("deck", "手作りパレット", "rect", "under", vec![boards(), legs(3)]) },
         DeckPreset { id: "cradle", icon: "fa-grip-lines", summary: "台形の枕木で両側から受ける", deck: deck("deck", "横向きコイルの受け台", "rect", "under", vec![
             Layer { section: "wedge".into(), top: 40., span: 700., ..layer("wedge", "台形の枕木", "z", 2, 160., 110.) }, boards(), legs(3)]) },
-        DeckPreset { id: "octagon-lid", icon: "fa-layer-group", summary: "荷の上に当てる", deck: deck("deck", "八角の木の蓋", "octagon", "top", vec![layer("bar", "桟", "z", 3, 90., 30.), boards()]) },
+        DeckPreset { id: "octagon-lid", icon: "fa-layer-group", summary: "荷の上に当てる", deck: deck("deck", "八角の木の蓋", "octagon", "top", vec![layer("bar", "桟", "z", 4, 90., 30.), boards()]) },
     ]
 }
 

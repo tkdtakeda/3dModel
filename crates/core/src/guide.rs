@@ -209,7 +209,10 @@ fn derive(project: &Project) -> Res<Vec<StepView>> {
         if let Some(i) = last.as_ref().and_then(|l| out.iter().position(|s| s.id == *l)) { at = at.max(i + 1) }
         let n: u32 = crate::finish::make(&project.parts, &project.wraps, f)?.pieces.iter().map(|p| p.count).sum();
         if n == 0 { continue }
-        let auto = if f.kind == "cover" { format!("「{}」をかぶせる", f.name) } else { format!("「{}」{n} {}で{}", f.name, f.material.unit, match f.way.as_str() { "girth" => "胴回りを締める", "bore" => "穴を通して締める", _ => "縦に締める" }) };
+        let auto = if f.kind == "label" {
+            let sides: Vec<&str> = f.faces.iter().map(|s| match s.as_str() { "right" => "右", "back" => "奥", "left" => "左", "top" => "上", _ => "手前" }).collect();
+            format!("「{}」を{}の面に貼る", f.name, sides.join("・"))
+        } else if f.kind == "cover" { format!("「{}」をかぶせる", f.name) } else { format!("「{}」{n} {}で{}", f.name, f.material.unit, match f.way.as_str() { "girth" => "胴回りを締める", "bore" => "穴を通して締める", _ => "縦に締める" }) };
         out.insert(at, StepView { id: f.id.clone(), members: vec![f.id.clone()], auto, needs, ..Default::default() });
         last = Some(f.id.clone());
     }

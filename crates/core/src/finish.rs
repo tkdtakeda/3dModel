@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 pub struct Finish {
     pub id: String,
     pub name: String,
-    /// "band" | "cover"
+    /// "band" | "cover" | "label"
     pub kind: String,
     /// 相手："all"（全部）| "load"（製品だけ）| "pick"（`targets` の部品）
     pub scope: String,
@@ -46,6 +46,17 @@ pub struct Finish {
     /// すそ："load"（荷の底）| "floor"（台の底）| "height"（`hem_at` の高さ）
     pub hem: String,
     pub hem_at: f64,
+    // ── ラベル（幅は `width`） ──
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub height: f64,
+    /// 貼る面："front" | "right" | "back" | "left" | "top"
+    #[serde(default)]
+    pub faces: Vec<String>,
+    /// 面の中での位置（左から・下から、0〜1）
+    #[serde(default)]
+    pub spot: [f64; 2],
     #[serde(default)]
     pub color: String,
     #[serde(default)]
@@ -57,6 +68,14 @@ pub struct Finish {
 
 fn yes() -> bool {
     true
+}
+
+/// 文字を写す面。`uvs` は左下が 0。
+#[derive(Serialize)]
+pub struct Decal {
+    pub positions: Vec<f64>,
+    pub uvs: Vec<f64>,
+    pub indices: Vec<u32>,
 }
 
 /// 同じ寸法のものをまとめた 1 種類
@@ -77,7 +96,9 @@ pub struct Finished {
     /// バンドを通せる溝の数
     pub grooves: usize,
     /// 張れない所を直す方法："lid"（台と同じ大きさの蓋を当てる）
+    /// "align"（上蓋の桟を枕木の位置にそろえる）
     pub fix: &'static str,
+    pub decals: Vec<Decal>,
 }
 
 impl Finish {
@@ -91,6 +112,9 @@ impl Finish {
         if self.kind == "band" {
             rules.extend([("width", "バンドの幅", self.width, 1., 500.), ("overlap", "重ね代", self.overlap, 0., 10_000.), ("margin", "端からの距離", self.margin, 0., 100_000.)]);
             if self.count == 0 || self.count > 50 { return Err(UserError::at("count", "本数は 1〜50 本にしてください")) }
+        } else if self.kind == "label" {
+            rules.extend([("width", "幅", self.width, 10., 5_000.), ("height", "高さ", self.height, 10., 5_000.)]);
+            if self.faces.is_empty() { return Err(UserError::at("faces", "貼る面を 1 つ以上選んでください")) }
         } else {
             rules.extend([("ease", "ゆとり", self.ease, 0., 5_000.), ("hemAt", "すその高さ", self.hem_at, 0., 100_000.)]);
         }
@@ -201,13 +225,15 @@ fn strand(meshes: &[Mesh], lo: f64, hi: f64, at: f64, width: f64) -> (Vec<DVec2>
     (path, air.then_some(Fault::Air))
 }
 
-/// `axis` に直角に回すバンドが通る、枕木の溝の位置。狭くて通せない溝の数も返す。
-fn grooves(f: &Finish, parts: &[&Part], axis: Axis) -> (Vec<f64>, usize) {
+/// `axis` に直角に回すバンドが通る溝の位置。`side` は 0：枕木の下の面、1：上蓋の上の面。
+/// 狭くて通せない溝の数も返す。
+fn holes(f: &Finish, parts: &[&Part], axis: Axis, side: f64) -> (Vec<f64>, usize) {
     let (mut out, mut narrow) = (vec![], 0);
     for p in parts.iter().filter(|p| p.kind == "board") {
         let width = p.params.get("groove").copied().unwrap_or(0.);
         let along = p.quat() * DVec3::X;
-        // 溝が下を向き、バンドと同じ向きに走っているものだけ
+        if p.params.get("grooveSide").copied().unwrap_or(0.) != side { continue }
+        // バンドと同じ向きに走っているものだけ
         if width <= 0. || (p.quat() * DVec3::Y).y < 0.999 || along.dot(axis.dir()).abs() > 1e-3 || along.y.abs() > 1e-3 { continue }
         if width < f.width { narrow += 1; continue }
         out.push(axis.to_local(DVec3::from_array(p.pos)).z);
@@ -215,6 +241,17 @@ fn grooves(f: &Finish, parts: &[&Part], axis: Axis) -> (Vec<f64>, usize) {
     out.sort_by(f64::total_cmp);
     out.dedup_by(|a, b| (*a - *b).abs() < 1.);
     (out, narrow)
+}
+
+/// 上蓋と枕木の両方に溝があるときは、上下でそろっている所だけを使う
+fn grooves(f: &Finish, parts: &[&Part], axis: Axis) -> (Vec<f64>, usize, bool) {
+    let ((low, a), (high, b)) = (holes(f, parts, axis, 0.), holes(f, parts, axis, 1.));
+    if low.is_empty() || high.is_empty() {
+        return (if low.is_empty() { high } else { low }, a + b, false);
+    }
+    let both: Vec<f64> = low.iter().copied().filter(|t| high.iter().any(|h| (h - t).abs() <= 2.)).collect();
+    // 1 か所もそろわなければ、ずれ止めが大事な枕木のほうを使う
+    if both.is_empty() { (low, a + b, true) } else { (both, a + b, false) }
 }
 
 fn over(f: &Finish, parts: &[&Part], axis: Axis, b: &mut Bands, done: &mut Finished) -> Res<()> {
@@ -225,9 +262,13 @@ fn over(f: &Finish, parts: &[&Part], axis: Axis, b: &mut Bands, done: &mut Finis
     let way = if axis == Axis::Z { "左右" } else { "前後" };
     let test = |t: f64| strand(&meshes, lo, hi, t, f.width);
     let own = f.places.len() == n;
-    let (holes, narrow) = grooves(f, parts, axis);
+    let (holes, narrow, apart) = grooves(f, parts, axis);
     done.grooves = done.grooves.max(holes.len());
-    if narrow > 0 && f.groove { done.warnings.push(format!("{narrow} 本の枕木は、溝の幅がバンドの幅（{}）より狭いため通せません", fmt_mm(f.width))) }
+    if apart && f.groove && !own {
+        done.fix = "align";
+        done.warnings.push("上蓋の溝と枕木の溝の位置がずれています。バンドは枕木の溝に合わせています".into());
+    }
+    if narrow > 0 && f.groove { done.warnings.push(format!("{narrow} 本の溝は、幅がバンド（{}）より狭いため通せません", fmt_mm(f.width))) }
     let mid = (lo + hi) / 2.;
     // 荷があるなら、荷に掛からない位置（パレットの縁だけ）は締めても意味がない
     let load: Vec<&Part> = parts.iter().copied().filter(|p| p.material.is_none()).collect();
@@ -358,7 +399,7 @@ fn bands(f: &Finish, parts: &[&Part], skin: f64) -> Res<Finished> {
             for axis in runs { over(f, parts, *axis, &mut b, &mut done)? }
             if b.out.is_empty() { return Ok(done) }
             if done.grooves == 0 && f.groove && f.places.len() != f.count as usize && runs.len() == 1 && !grooves(f, parts, if runs[0] == Axis::Z { Axis::X } else { Axis::Z }).0.is_empty() {
-                done.warnings.push(format!("枕木の溝は{}向きです。この向きでは溝に通らず、ずれ止めが効きません", if runs[0] == Axis::Z { "前後" } else { "左右" }));
+                done.warnings.push(format!("溝は{}向きです。この向きでは溝に通らず、ずれ止めが効きません", if runs[0] == Axis::Z { "前後" } else { "左右" }));
             }
         }
     }
@@ -403,32 +444,117 @@ fn cover(f: &Finish, parts: &[&Part], skin: f64) -> Res<Finished> {
     Ok(done)
 }
 
+/// ラベル：貼る高さの切り口に沿わせる（丸い物には巻き付くように貼る）
+fn label(f: &Finish, parts: &[&Part], skin: f64) -> Res<Finished> {
+    let meshes = local(parts, Axis::Y)?;
+    let (lo, hi) = extent(&meshes);
+    let out = skin + 2.5;
+    let mut done = Finished::default();
+    let mut mesh = Mesh::default();
+    let [u, v] = f.spot.map(|x| x.clamp(0., 1.));
+    let within = |a: f64, b: f64, size: f64, t: f64| if b - a > size { a + size / 2. + (b - a - size) * t } else { (a + b) / 2. };
+    let world = |x: f64, y: f64, z: f64| Axis::Y.to_world(DVec3::new(x, y, z));
+    for face in &f.faces {
+        if face == "top" {
+            let c = DVec2::new(within(lo.x, hi.x, f.width, u), within(lo.y, hi.y, f.height, v));
+            let on = meshes.iter().any(|m| m.tri.iter().any(|t| {
+                let p = t.map(|i| m.pos[i as usize]);
+                let s = [0, 1, 2].map(|k| (p[(k + 1) % 3] - p[k]).truncate().perp_dot(c - p[k].truncate()));
+                p.iter().all(|q| q.z > hi.z - 1.) && (s.iter().all(|x| *x >= 0.) || s.iter().all(|x| *x <= 0.))
+            }));
+            if !on { done.warnings.push("上の面のラベルが、穴やすき間の上にあります。位置を動かしてください".into()) }
+            let (w, h, z) = (f.width / 2., f.height / 2., hi.z + out);
+            let ring = [(-w, -h), (w, -h), (w, h), (-w, h)].map(|(x, y)| c + DVec2::new(x, y));
+            done.decals.push(Decal {
+                positions: ring.iter().flat_map(|p| world(p.x, p.y, z + 0.6).to_array()).collect(),
+                uvs: vec![0., 0., 1., 0., 1., 1., 0., 1.], indices: vec![0, 1, 2, 0, 2, 3],
+            });
+            mesh.append(extrude(&[ring.to_vec()], z, z + 0.5).map(|p| Axis::Y.to_world(p)));
+            continue;
+        }
+        let n = match face.as_str() { "right" => DVec2::X, "back" => DVec2::Y, "left" => DVec2::NEG_X, _ => DVec2::NEG_Y };
+        let right = n.perp();
+        let mid = within(lo.z, hi.z, f.height, v);
+        let (z0, z1) = (mid - f.height / 2., mid + f.height / 2.);
+        let cuts = (0..=8).flat_map(|i| slice(&meshes, (z0 + (z1 - z0) * i as f64 / 8.).clamp(lo.z + 1e-3, hi.z - 1e-3))).collect();
+        let ring = grow(&hull(cuts), out);
+        if ring.len() < 3 { return Err(UserError::at("spot", "その高さには貼る物がありません。位置を変えてください")) }
+        let (a, b) = ring.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |a, p| (a.0.min(p.dot(right)), a.1.max(p.dot(right))));
+        let at = within(a, b, f.width, u);
+        let len = ring.len();
+        // 外周は左回りなので、進む向きが、貼る面を見たときの右になる
+        let Some(k) = (0..len).find(|&k| ring[k].dot(right) <= at && ring[(k + 1) % len].dot(right) > at) else { continue };
+        let (p, q) = (ring[k], ring[(k + 1) % len]);
+        let start = p.lerp(q, (at - p.dot(right)) / (q - p).dot(right));
+        let walk = |forward: bool| {
+            let (mut left, mut from, mut i, mut line) = (f.width / 2., start, k, vec![]);
+            for _ in 0..len {
+                let to = if forward { ring[(i + 1) % len] } else { ring[i] };
+                let d = from.distance(to);
+                if d >= left { line.push(from.lerp(to, left / d)); break }
+                line.push(to);
+                left -= d;
+                from = to;
+                i = if forward { (i + 1) % len } else { (i + len - 1) % len };
+            }
+            line
+        };
+        let mut line = walk(false);
+        line.reverse();
+        line.push(start);
+        line.extend(walk(true));
+        line.dedup_by(|a, b| a.distance(*b) < 1e-6);
+        let sharp = line.windows(3).any(|w| (w[1] - w[0]).angle_to(w[2] - w[1]).abs() > 0.6);
+        if sharp { done.warnings.push("ラベルが角をまたいで折れています。位置か幅を変えてください".into()) }
+        let mut d = Decal { positions: vec![], uvs: vec![], indices: vec![] };
+        let mut run = 0.;
+        let normal = |i: usize| (line[(i + 1).min(line.len() - 1)] - line[i.max(1) - 1]).normalize_or_zero().perp() * -1.;
+        for (i, p) in line.iter().enumerate() {
+            if i > 0 { run += p.distance(line[i - 1]) }
+            let front = *p + normal(i) * 0.6;
+            for (z, t) in [(z0, 0.), (z1, 1.)] {
+                d.positions.extend(world(front.x, front.y, z).to_array());
+                d.uvs.extend([run / f.width, t]);
+            }
+            if i > 0 {
+                let j = i as u32 * 2;
+                d.indices.extend([j - 2, j, j + 1, j - 2, j + 1, j - 1]);
+            }
+        }
+        done.decals.push(d);
+        let back = (0..line.len()).rev().map(|i| line[i] + normal(i) * 0.5);
+        mesh.append(extrude(&[line.iter().copied().chain(back).collect()], z0, z1).map(|p| Axis::Y.to_world(p)));
+    }
+    done.pieces.push(Piece { size: format!("{}×{}", fmt_mm(f.width), fmt_mm(f.height)), count: done.decals.len() as u32, mesh });
+    Ok(done)
+}
+
 pub fn make(parts: &[Part], wraps: &[Wrap], f: &Finish) -> Res<Finished> {
     f.check()?;
     let on = f.pick(parts);
     if on.is_empty() { return Err(UserError::new("相手の部品がありません。「掛ける相手」を変えてください")) }
     let skin = wrap::skin(parts, wraps, &on);
-    if f.kind == "cover" { cover(f, &on, skin) } else { bands(f, &on, skin) }
+    match f.kind.as_str() { "cover" => cover(f, &on, skin), "label" => label(f, &on, skin), _ => bands(f, &on, skin) }
 }
 
 /// 使用資材・図面の番号をそろえる印
 pub fn key(f: &Finish, piece: &Piece) -> String {
     bom::key(&f.name, &piece.size, &material(f))
 }
-/// 一覧に載せる材料。袋の厚みは、寸法の欄に収まらないので備考に添える。
+/// 一覧に載せる材料。袋の厚みとラベルの文字は、寸法の欄に収まらないので備考に添える。
 pub fn material(f: &Finish) -> Material {
-    if f.kind != "cover" { return f.material.clone() }
-    let note = [format!("厚み{}", shapes::thin(f.thickness)), f.material.note.clone()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("・");
+    let own = match f.kind.as_str() { "cover" => format!("厚み{}", shapes::thin(f.thickness)), "label" if f.text != f.name => f.text.clone(), _ => return f.material.clone() };
+    let note = [own, f.material.note.clone()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("・");
     Material { note, ..f.material.clone() }
 }
 
 /// 初めて掛けるときの設定
 pub fn plain(id: &str, name: &str, kind: &str) -> Finish {
-    let band = kind == "band";
+    let (band, label) = (kind == "band", kind == "label");
     Finish {
-        id: id.into(), name: name.into(), kind: kind.into(), scope: "all".into(), targets: vec![], way: "over".into(), dir: "x".into(), count: 2, margin: 200., places: vec![],
-        groove: true, each: true, angle: 0., width: 15.5, thickness: if band { 0.6 } else { 0.05 }, overlap: 100., ease: 20., hem: "load".into(), hem_at: 0.,
-        color: if band { "#e8b730" } else { "#bfe0f2" }.into(), hidden: false, sample: false, material: Material::unit(if band { "本" } else { "枚" }),
+        id: id.into(), name: name.into(), kind: kind.into(), scope: if label { "load" } else { "all" }.into(), targets: vec![], way: "over".into(), dir: "x".into(), count: 2, margin: 200., places: vec![],
+        groove: true, each: true, angle: 0., width: if label { 200. } else { 15.5 }, height: 140., text: if label { "取扱注意".into() } else { String::new() }, faces: if label { vec!["front".into()] } else { vec![] }, spot: [0.5, 0.6], thickness: if band { 0.6 } else { 0.05 }, overlap: 100., ease: 20., hem: "load".into(), hem_at: 0.,
+        color: if label { "#c0392b" } else if band { "#e8b730" } else { "#bfe0f2" }.into(), hidden: false, sample: false, material: Material::unit(if band { "本" } else { "枚" }),
     }
 }
 
@@ -520,5 +646,48 @@ mod tests {
         // 丸いコイルだけのときは、端寄りを避ける
         let d = make(&[coil], &[], &Finish { margin: 100., ..plain("f", "バンド", "band") }).unwrap();
         assert!(d.places.iter().all(|t| (t - 500.).abs() < 110.), "{:?}", d.places);
+    }
+
+    #[test]
+    fn lid_grooves_must_line_up_with_the_legs() {
+        let presets = crate::deck::presets();
+        let mut parts = presets[0].deck.build().unwrap();
+        parts.push(part("c", "コイル", "tube", &[("outer", 1000.), ("inner", 500.), ("height", 600.)], [0., 410., 0.]));
+        let lid = |span: f64| {
+            let mut d = crate::deck::Deck { id: "lid".into(), ..presets[3].deck.clone() };
+            (d.layers[0].groove, d.layers[0].groove_depth, d.layers[0].span) = (30., 8., span);
+            let mut v = d.build().unwrap();
+            for p in &mut v { p.pos[1] += 710. }
+            v
+        };
+        let f = Finish { dir: "z".into(), ..plain("f", "バンド", "band") };
+        let with = |v: Vec<Part>| [parts.clone(), v].concat();
+        let d = make(&with(lid(0.)), &[], &f).unwrap();
+        assert!(d.warnings.is_empty() && d.fix.is_empty(), "{:?}", d.warnings);
+        // 枕木の溝の底（10）から、桟の溝の底（760 − 8 = 752）まで
+        assert_eq!(length(&d, 0), (1100. + 742.) * 2. + 100.);
+        let d = make(&with(lid(900.)), &[], &f).unwrap();
+        assert_eq!((d.fix, d.pieces[0].count), ("align", 2));
+    }
+
+    #[test]
+    fn labels_follow_the_surface() {
+        let coil = [part("c", "コイル", "tube", &[("outer", 1000.), ("inner", 500.), ("height", 600.)], [0., 300., 0.])];
+        let mut f = plain("l", "ラベル", "label");
+        let d = make(&coil, &[], &f).unwrap();
+        assert!(d.warnings.is_empty() && d.pieces[0].mesh.volume() > 0.);
+        let p = &d.decals[0].positions;
+        for v in p.chunks_exact(3) {
+            assert!((v[0].hypot(v[2]) - 503.6).abs() < 1.5, "胴に沿う: {v:?}");
+            assert!(v[2] > 480., "手前に貼る");
+        }
+        // 左下から始まり、右へ進む
+        assert!(p[0] < 0. && p[p.len() - 3] > 0. && (d.decals[0].uvs[d.decals[0].uvs.len() - 2] - 1.).abs() < 1e-6);
+        f.faces = ["front", "right", "back", "left", "top"].map(String::from).to_vec();
+        let d = make(&coil, &[], &f).unwrap();
+        assert_eq!(d.pieces[0].count, 5);
+        assert_eq!(d.warnings.len(), 1, "上の面の中央は穴");
+        let right = &d.decals[1].positions;
+        assert!(right[2] > 0. && right[right.len() - 1] < 0., "右から見て、左は手前");
     }
 }

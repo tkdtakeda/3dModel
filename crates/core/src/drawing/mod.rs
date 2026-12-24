@@ -123,7 +123,7 @@ fn bodies(project: &Project, opt: &Options) -> Res<Vec<Body>> {
     }
     // 透明なビニールは、線で描くと中が隠れるので図には描かず、一覧にだけ載せる
     let visible: Vec<_> = project.parts.iter().filter(|p| !p.hidden).cloned().collect();
-    for f in project.finishes.iter().filter(|f| !f.hidden && f.kind == "band") {
+    for f in project.finishes.iter().filter(|f| !f.hidden && f.kind != "cover") {
         if f.pick(&visible).is_empty() { continue }
         for p in finish::make(&visible, &project.wraps, f)?.pieces {
             out.push(Body { key: finish::key(f, &p), material: true, name: f.name.clone(), size: p.size, mesh: p.mesh, opened: None, part: None, counted: true });

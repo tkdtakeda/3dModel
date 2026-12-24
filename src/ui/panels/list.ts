@@ -39,12 +39,12 @@ export function listPanel(c: Context): Panel {
       eye(w.hidden, w.name, () => c.store.commit(patchWrap(c.store.project, w.id, { hidden: !w.hidden })))));
     const ties = finishes.map((f) => h('div', { class: `row ${f.hidden ? 'off' : ''}` },
       h('button', { type: 'button', class: 'row-main', 'data-finish': f.kind, onclick: () => { c.actions.selectedFinish = f.id; c.actions.openPanel('finish'); } },
-        h('span', { class: 'dot', style: `--c:${f.color}` }, icon(f.kind === 'band' ? 'fa-link' : 'fa-umbrella')), h('span', { class: 'row-text' }, h('b', {}, f.name), h('small', {}, c.finishes.state(f.id)?.result?.pieces.map((q) => `${q.size} × ${q.count}`).join('、') ?? '')), badge(f.sample)),
+        h('span', { class: 'dot', style: `--c:${f.color}` }, icon({ band: 'fa-link', cover: 'fa-umbrella', label: 'fa-tag' }[f.kind])), h('span', { class: 'row-text' }, h('b', {}, f.name), h('small', {}, c.finishes.state(f.id)?.result?.pieces.map((q) => `${q.size} × ${q.count}`).join('、') ?? '')), badge(f.sample)),
       eye(f.hidden, f.name, () => c.store.commit(patchFinish(c.store.project, f.id, { hidden: !f.hidden })))));
     el.replaceChildren(
       h('h3', {}, `部品 ${parts.length} 個`), ...(rows.length ? rows : [h('p', { class: 'tip' }, 'まだ部品がありません。左の「部品」から置けます。')]),
       h('h3', {}, `包紙 ${papers.length} 件`), ...(papers.length ? papers : [h('p', { class: 'tip' }, 'まだ何も包んでいません。')]),
-      ...(ties.length ? [h('h3', {}, `バンド・ビニール ${ties.length} 件`), ...ties] : []),
+      ...(ties.length ? [h('h3', {}, `バンド・ビニール・ラベル ${ties.length} 件`), ...ties] : []),
     );
   };
   c.store.on('project', refresh);

@@ -32,6 +32,15 @@ export function putSet(p: Project, parts: Part[], deck: Deck | null, target: Rea
   return target.size ? placeTogether(next, ids, withGroups(p, target), where, center) : next;
 }
 
+/** 溝を付ける段：台はいちばん下、蓋はいちばん上 */
+export const grooveLayer = (d: Deck): DeckLayer => (d.place === 'top' ? d.layers[0] : d.layers.at(-1)!);
+/** 上蓋の桟を、台の枕木と同じ並びにする（溝が上下でそろい、バンドがまっすぐ通る） */
+export function alignLid(lid: Deck, base: Deck): Deck {
+  const [bar, leg] = [grooveLayer(lid), grooveLayer(base)];
+  const { dir, count, width, widths, span } = leg;
+  return { ...lid, layers: [{ ...bar, dir, count, width, widths, span }, ...lid.layers.slice(1).map((l) => ({ ...l, dir: dir === 'x' ? 'z' as const : 'x' as const }))] };
+}
+
 /** 荷を受けているパレットや台。`direct` なら、すぐ下にあるときだけ返す。 */
 export function baseOf(p: Project, load: Part[], direct = false): { box: Box; corner: number; deck: Deck | null } | null {
   let q: Part | undefined = load[0];

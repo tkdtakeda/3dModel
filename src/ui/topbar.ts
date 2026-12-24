@@ -28,7 +28,7 @@ export function topbar(c: Context, trace: TraceView, drawing: DrawingView): { el
     if (!n) return { label: '部品を置く', icon: 'fa-plus', reason: null, run: () => actions.openPanel('shelf') };
     const count = countThings(store.project, actions.targets.ids);
     // バンドやビニールで仕上げたものは、紙で包まないこともあるので先へ進める
-    if (!store.project.wraps.length && !store.project.finishes.length) return { label: `${count} 個を包む`, icon: 'fa-gift', reason: count ? null : '部品がすべて非表示です', run: () => void actions.wrap() };
+    if (!store.project.wraps.length && !store.project.finishes.some((f) => f.kind !== 'label')) return { label: `${count} 個を包む`, icon: 'fa-gift', reason: count ? null : '部品がすべて非表示です', run: () => void actions.wrap() };
     if (actions.loosepacks) return { label: '全体を包む', icon: 'fa-gift', reason: null, run: () => { store.select([]); void actions.wrap(); } };
     return { label: '図面にする', icon: 'fa-compass-drafting', reason: null, run: () => store.setMode('drawing') };
   };

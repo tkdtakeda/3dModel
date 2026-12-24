@@ -11,7 +11,8 @@ pub type Contours = Vec<Vec<[f64; 2]>>;
 /// 3：作業手順（steps）を追加
 /// 4：手作りの台・蓋（decks）と、バンド・ビニール（finishes）を追加
 /// 5：枕木の溝と、材 1 本ずつの幅を追加
-pub const FILE_VERSION: u32 = 5;
+/// 6：上蓋の溝とラベルを追加
+pub const FILE_VERSION: u32 = 6;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

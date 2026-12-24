@@ -5,9 +5,9 @@ import { copyTable } from '../core/clipboard';
 import { ensureShapes, shapeOf, type Box } from '../core/geometry';
 import { emptyProject, newId, today, type Bom, type Deck, type DeckPreset, type DrawingOptions, type FaceState, type Finish, type LibraryItem, type Material, type Part, type Preset, type Project, type Reveal, type Vec3, type WrapInfo } from '../core/types';
 import { addExtra, material, removeExtra, sameMaterial, type ExtraDraft } from '../ops/materials';
-import { baseOf, deckOf, buildDeck, sameOutline, fromSet, putSet, rebuildDeck } from '../ops/decks';
+import { alignLid, baseOf, deckOf, grooveLayer, buildDeck, sameOutline, fromSet, putSet, rebuildDeck } from '../ops/decks';
 import { finishTargets, newFinish } from '../ops/finishes';
-import { chock, makeRow, stackTiers, type RowSpec, type TierSpec } from '../ops/arrange';
+import { chock, lyingAxis, makeRow, stackTiers, type RowSpec, type TierSpec } from '../ops/arrange';
 import * as ops from '../ops/parts';
 import { countsOf, packProblem, packsOf, packText, repack, specOf, type PackSpec } from '../ops/packs';
 import { clearSamples, mergeSample, nameOf, newWrap, PLAIN, removeWrap, sampleCount, wrapTargets } from '../ops/project';
@@ -53,6 +53,7 @@ export class Actions {
     return this.guard(async () => {
       const { selected } = this.c.store;
       if (s.id === 'sheet' && selected.length) { await this.laySheet(s); return; }
+      if (s.id === 'desiccant' && selected.length) { await this.addDry(s); return; }
       const near = s.kind === 'lid' && selected.length && !selected.every((q) => this.isBase(q)) ? boundsOf(selected) : null;
       const base = near && s.over && !s.params.rim ? baseOf(this.p, selected) : null;
       if (near && base) {
@@ -89,6 +90,79 @@ export class Actions {
     this.frame();
     this.told('ok', load.length ? `「${load[0].name}」の下に紙を敷きました` : `「${under?.deck?.name ?? selected[0].name}」の上に紙を敷きました`);
   }
+  /** 乾燥剤：穴のある荷は穴の中、ほかは上に置く */
+  private async addDry(s: Preset): Promise<void> {
+    const { selected } = this.c.store;
+    const on = selected.find((q) => !q.material) ?? selected[0];
+    let bag = await ops.fromPreset(this.p, s);
+    const hollow = on.kind === 'tube' && lyingAxis(on) && on.params.inner > s.params.height * 2;
+    if (hollow) {
+      // 横向きの穴には上から落とせないので、穴の底に直接置く（穴の丸みに両端が当たる高さ）
+      const r = on.params.inner / 2, half = (lyingAxis(on) === 'z' ? s.params.width : s.params.depth) / 2;
+      const y = on.pos[1] - Math.sqrt(Math.max(0, r * r - half * half)) + s.params.height / 2;
+      bag = { ...bag, pos: [on.pos[0], y, on.pos[2]], restsOn: on.id };
+      this.c.store.commit({ ...this.p, parts: [...this.p.parts, bag] });
+    } else this.c.store.commit(putSet(this.p, [bag], null, new Set([on.id]), 'top'));
+    this.c.store.select([bag.id]);
+    this.told('ok', on.kind === 'tube' ? `「${on.name}」の穴の中に入れました` : `「${on.name}」の上に置きました`);
+  }
+
+  // ── 作業の流れから ──
+  get hasLoad(): boolean { return this.p.parts.some((q) => !q.material); }
+  /** 敷くとき・載せるときの相手になる荷を選ぶ */
+  selectLoad(where: 'under' | 'top'): void {
+    const load = this.p.parts.filter((q) => !q.material && !q.hidden);
+    const ids = new Set(load.map((q) => q.id));
+    const found = where === 'under' ? load.filter((q) => !q.restsOn || !this.restsOnLoad(q, ids)) : load.filter((q) => !load.some((o) => o !== q && this.restsOnLoad(o, new Set([q.id]))));
+    this.c.store.select((found.length ? found : load).map((q) => q.id));
+  }
+  private restsOnLoad(q: Part, ids: ReadonlySet<string>): boolean {
+    for (let at = q.restsOn, n = 0; at && n < this.p.parts.length; n++) {
+      if (ids.has(at)) return true;
+      at = ops.partById(this.p, at)?.restsOn ?? null;
+    }
+    return false;
+  }
+  addDeckTo(id: string): Promise<void> {
+    const s = this.c.catalog.decks.find((d) => d.id === id)!;
+    this.selectLoad(s.deck.place);
+    return this.addDeck(s);
+  }
+
+  // ── 溝 ──
+  grooveDecks(side: Deck['place']): Deck[] { return this.p.decks.filter((d) => d.place === side); }
+  private readonly grooveLatest = latestOnly(
+    async (a: { decks: Deck[]; session: number; merge: string; onError: (m: string | null) => void }) => {
+      const made: [Deck, Part[]][] = [];
+      for (const d of a.decks) made.push([d, await buildDeck(d)]);
+      return made;
+    },
+    (made, a) => {
+      a.onError(null);
+      const picked = this.c.store.selection;
+      const next = made.reduce((p, [d, parts]) => (p.decks.some((x) => x.id === d.id) ? rebuildDeck(p, d, parts) : p), this.p);
+      this.c.store.commit(next, a.merge, a.session);
+      this.c.store.select([...picked].filter((id) => ops.partById(this.p, id)));
+    },
+    (e, a) => a.onError(e.message),
+  );
+  /** 上蓋・枕木の溝をまとめて変える。上蓋に溝を付けるときは、桟を枕木の位置にそろえる。 */
+  setGroove(side: Deck['place'], patch: { groove?: number; grooveDepth?: number }, onError: (m: string | null) => void, merge = ''): void {
+    const base = this.grooveDecks('under')[0];
+    const decks = this.grooveDecks(side).map((d) => {
+      const turnedOn = side === 'top' && patch.groove && !grooveLayer(d).groove;
+      const from = turnedOn && base && grooveLayer(base).section === 'box' ? alignLid(d, base) : d;
+      const target = grooveLayer(from);
+      return { ...from, layers: from.layers.map((l) => (l === target ? { ...l, ...patch } : l)) };
+    });
+    this.grooveLatest({ decks, session: this.c.store.session, merge: merge && `groove:${side}:${merge}`, onError });
+  }
+  alignGrooves(): void {
+    const base = this.grooveDecks('under')[0];
+    if (!base) return;
+    this.grooveLatest({ decks: this.grooveDecks('top').map((d) => alignLid(d, base)), session: this.c.store.session, merge: '', onError: (m) => { if (m) this.c.toasts.show('error', m); else this.told('ok', '上蓋の桟を、枕木の位置にそろえました'); } });
+  }
+
   /** 縦のバンドが張れるように、台と同じ大きさの蓋を荷の上に当てる */
   coverForBand(id: string): Promise<void> {
     return this.guard(async () => {
@@ -129,11 +203,12 @@ export class Actions {
           [deck.width, deck.depth] = [o.width, o.depth];
           if (base.corner && o.corner === base.corner) deck.corner = base.corner;
           else if (!base.corner) deck.form = 'rect';
+          if (base.deck && grooveLayer(base.deck).section === 'box') deck.layers = alignLid(deck, base.deck).layers;
         }
         const wedge = deck.layers.find((l) => l.section === 'wedge');
         if (wedge) wedge.span = Math.round(deck.width * 0.064) * 10;
         // 小さい台では、入りきる本数に減らす
-        for (const l of deck.layers) l.count = Math.max(1, Math.min(l.count, Math.floor((l.span || (l.dir === 'x' ? deck.depth : deck.width)) / (l.width * 1.1))));
+        for (const l of deck.layers) if (!l.widths.length) l.count = Math.max(1, Math.min(l.count, Math.floor((l.span || (l.dir === 'x' ? deck.depth : deck.width)) / (l.width * 1.1))));
       }
       this.putGroup(await buildDeck(deck), deck, deck.place, deck.name, base?.box);
     });
@@ -191,12 +266,13 @@ export class Actions {
     this.selectedFinish = f.id;
     this.c.store.commit({ ...this.p, finishes: [...this.p.finishes, f] });
     this.openPanel('finish');
-    this.told('ok', model.kind === 'band' ? 'バンドを掛けました。掛け方と本数は左で変えられます' : 'ビニールをかぶせました');
+    this.told('ok', model.kind === 'band' ? 'バンドを掛けました。掛け方と本数は左で変えられます' : model.kind === 'label' ? 'ラベルを貼りました。文字と貼る面は左で変えられます' : 'ビニールをかぶせました');
   }
   /** 選んでいる部品との関係を見て、敷く・載せる・横に置くを決める */
   private put(part: Part, under: boolean, over = false): void {
     const chosen = this.c.store.selected;
-    const set = chosen.length > 1 && chosen.every((q) => q.group && q.group === chosen[0].group);
+    // ひとまとまり、または荷をいくつか選んでいるときは、全体を 1 つの相手とみる
+    const set = chosen.length > 1 && (chosen.every((q) => q.group && q.group === chosen[0].group) || ((under || over) && chosen.every((q) => !this.isBase(q))));
     if (set) {
       // ひとまとまり（手作りの台など）を選んでいるときは、その全体を 1 つの相手とみる
       const base = chosen.every((q) => this.isBase(q));

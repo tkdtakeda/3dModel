@@ -128,8 +128,9 @@ impl Shape for Board {
             mm("length", "長さ", 1000.), mm("width", "幅", 100.), mm("height", "厚み（高さ）", 20.),
             ParamDef { hint: "45° に切る長さ", ..may_be_zero(mm("cutFront", "手前の角を落とす", 0.)) },
             ParamDef { hint: "45° に切る長さ", ..may_be_zero(mm("cutBack", "奥の角を落とす", 0.)) },
-            ParamDef { hint: "下の面。0 は溝なし", ..may_be_zero(mm("groove", "バンドの溝の幅", 0.)) },
+            ParamDef { hint: "0 は溝なし", ..may_be_zero(mm("groove", "バンドの溝の幅", 0.)) },
             mm("grooveDepth", "溝の深さ", 10.),
+            choice("grooveSide", "溝の面", &["下の面", "上の面"], 0),
         ]
     }
     fn check(&self, p: &Params, _: &Contours) -> Res<()> {
@@ -152,7 +153,13 @@ impl Shape for Board {
         let [l, w, h] = [get(p, "length") / 2., get(p, "width") / 2., get(p, "height") / 2.];
         let (f, b) = (get(p, "cutFront"), get(p, "cutBack"));
         if get(p, "groove") > 0. {
-            return grooved(l, w, h, f, b, get(p, "groove") / 2., get(p, "grooveDepth")).map(z_to_y);
+            let mut m = grooved(l, w, h, f, b, get(p, "groove") / 2., get(p, "grooveDepth"));
+            if get(p, "grooveSide") == 1. {
+                // 上下を返すと面の向きが裏返るので、頂点の順も返す
+                m = m.map(|v| glam::DVec3::new(v.x, v.y, -v.z));
+                m.tri.iter_mut().for_each(|t| t.swap(1, 2));
+            }
+            return m.map(z_to_y);
         }
         // 平面図の下側（y が負）が手前
         let right = [(l - f, -w), (l, -w + f), (l, w - b), (l - b, w)];
@@ -240,6 +247,7 @@ mod tests {
                 s.mesh(&p, &vec![])
             };
             let (plain, m) = (make(0.), make(30.));
+            assert!(m.volume() > 0.);
             assert!(m.edges().iter().all(|e| e.normals.len() == 2), "閉じた形");
             let lost = plain.volume() - m.volume();
             assert!(lost > 30. * 10. * 900. && lost <= 30. * 10. * 1000. + 1e-3, "{f} {b}: {lost}");

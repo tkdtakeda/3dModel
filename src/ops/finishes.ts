@@ -16,12 +16,14 @@ export function newFinish(p: Project, model: Finish, selection: ReadonlySet<stri
   const taken = (n: string): boolean => p.finishes.some((f) => f.name === n);
   let name = model.name;
   for (let i = 2; taken(name); i++) name = `${model.name} ${i}`;
-  const picked = [...selection];
+  // 台や蓋だけを選んでいるのは、置いた直後のことが多い。その 1 つだけに掛けることはまずないので、全体に掛ける
+  const label = model.kind === 'label';
+  const picked = p.parts.some((q) => selection.has(q.id) && (label || !q.material)) ? [...selection] : [];
   // 溝つきの枕木があれば、溝と同じ向きに回す
   const legs = p.parts.filter((q) => (!picked.length || selection.has(q.id)) && q.kind === 'board' && q.params.groove > 0);
   const dir = !legs.length ? model.dir : Math.abs(q90(legs[0])) > 0.5 ? 'z' : 'x';
   return {
-    ...model, id: newId(), name, scope: picked.length ? 'pick' : 'all', targets: picked, dir,
+    ...model, id: newId(), name, scope: picked.length ? 'pick' : label && p.parts.some((q) => !q.material) ? 'load' : 'all', targets: picked, dir,
     margin: Math.max(10, Math.round(load.size / 4 / 10) * 10),
   };
 }

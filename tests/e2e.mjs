@@ -1,4 +1,4 @@
-// 画面の自動確認。使い方：npm run build → cargo build -p tsumiki-core → npm run test:e2e [名前の一部]
+// 画面の自動確認。使い方：npm run build → cargo build -p tsumiki-core → npm run test:e2e [名前の一部 または 1/2 のような分割]
 import assert from 'node:assert/strict';
 import { bridge, openApp, playwright, serve } from './harness.mjs';
 
@@ -534,7 +534,7 @@ const tests = {
     for (const d of ['コンパクト', 'ゆったり', '標準']) {
       await page.click(`.drawer .segment button:has-text("${d}")`);
       const over = await page.evaluate(() => [document.documentElement.scrollWidth > innerWidth, document.documentElement.scrollHeight > innerHeight,
-        ...[...document.querySelectorAll('.topbar,.inspector .panel-body,.view-tools,.drawer .panel-body')].map((e) => e.scrollWidth > e.clientWidth + 1)]);
+        ...[...document.querySelectorAll('.topbar,.inspector .panel-body,.view-tools,.flow,.model-view .hint,.drawer .panel-body')].map((e) => e.scrollWidth > e.clientWidth + 1)]);
       assert.ok(over.every((v) => !v), `${d}: ${over}`);
     }
   },
@@ -630,7 +630,7 @@ const tests = {
     await a.preset('pallet');
     await page.keyboard.press('Escape'); await page.keyboard.press('Escape');
     await a.panel('finish');
-    await page.click('.tile:has-text("バンドを掛ける")');
+    await page.click('.tile:has(span:text-is("バンド"))');
     // コイルより広いパレットでは、縦のバンドは斜めになるので掛けず、理由と直し方を出す
     await page.waitForSelector('.result .note.warn');
     assert.match(await page.innerText('.result'), /斜めになり、張れない/);
@@ -659,7 +659,7 @@ const tests = {
     await a.field('place0', 99999);
     await page.waitForSelector('.result .note.error');
     await a.field('place0', 100);
-    await page.click('.tile:has-text("ビニールをかぶせる")');
+    await page.click('.tile:has(span:text-is("ビニール"))');
     await page.waitForFunction(() => /1,?140×1,?140×612/.test(document.querySelector('.result').innerText));
     await page.click('.segment button:has-text("台の下まで"):visible');
     await page.waitForFunction(() => /1,?140×1,?140×756/.test(document.querySelector('.result').innerText));
@@ -770,7 +770,7 @@ const tests = {
     // 木の蓋は台と同じ外形、バンドは溝に通る
     await page.keyboard.press('Escape'); await page.keyboard.press('Escape');
     await a.panel('finish');
-    await page.click('.tile:has-text("バンドを掛ける")');
+    await page.click('.tile:has(span:text-is("バンド"))');
     await page.waitForSelector('.result .row.material');
     s = await a.state();
     assert.deepEqual([s.finishes[0].dir, s.finishes[0].groove], ['z', true]);
@@ -779,12 +779,88 @@ const tests = {
     await a.panel('steps');
     await page.waitForFunction(() => /「コイル」を「敷き紙」に載せる[^]*「板」9 本を「コイル」に載せる[^]*締める/.test(document.querySelector('.steps')?.innerText ?? ''));
   },
+  async '作業の流れ：上の列だけで、台・蓋・溝・バンド・ラベル・乾燥剤まで進む'(a) {
+    const { page } = a;
+    const flow = async (step, item) => { await page.click(`[data-flow=${step}]`); await page.click(`.flow-menu button:has-text("${item}")`); await a.settle(); };
+    const mark = (step) => page.getAttribute(`[data-flow=${step}]`, 'class');
+    assert.ok(await page.isDisabled('[data-flow=wrap]'), '荷がないうちは進めない');
+    assert.match(await mark('load'), /next/);
+    await flow('load', 'コイル（穴が上）');
+    assert.match(await mark('load'), /done/);
+    await flow('base', '八角パレット');
+    assert.match(await mark('base'), /done/);
+    // 台を選んだままでも、紙は荷の下、乾燥剤は穴の中、蓋は荷の上に入る
+    await flow('base', '敷き紙');
+    await flow('base', '乾燥剤');
+    let s = await a.state();
+    const coil = by(s, 'コイル'), dry = by(s, '乾燥剤');
+    near(coil.pos[1], 410.2, 0.02);
+    assert.ok(dry.pos[1] < 160 && Math.hypot(dry.pos[0] - coil.pos[0], dry.pos[2] - coil.pos[2]) < 100, `穴の底 ${dry.pos}`);
+    await flow('lid', '八角の木の蓋');
+    s = await a.state();
+    const [base, lid] = s.decks;
+    assert.equal(lid.place, 'top');
+    assert.equal(lid.layers[0].count, base.layers.at(-1).count, '桟は枕木と同じ並び');
+    // 溝：上蓋だけ付けて、幅をつまみ、深さを数字で変える
+    await flow('tie', 'バンドを掛ける');
+    await page.waitForSelector('.result .row.material');
+    await page.click('[data-groove=top] .toggle label');
+    await page.waitForSelector('[data-key=top-groove]:visible');
+    await a.field('top-grooveDepth', 12);
+    await page.locator('[data-key=top-groove-bar] input').fill('42');
+    await a.settle();
+    s = await a.state();
+    assert.deepEqual([s.decks[1].layers[0].groove, s.decks[1].layers[0].grooveDepth, s.decks[0].layers.at(-1).groove], [42, 12, 30], '枕木の溝は変わらない');
+    assert.ok(s.parts.some((p) => p.group === lid.id && p.params.groove === 42 && p.params.grooveSide === 1));
+    assert.equal(await page.locator('.result .note').count(), 0);
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/groove.png` });
+    // 深すぎれば理由を出し、3D はそのまま
+    await a.field('top-grooveDepth', 500);
+    await page.waitForSelector('[data-groove=top] .note.error:visible');
+    await a.field('top-grooveDepth', 12);
+    await a.settle();
+    assert.equal(await page.locator('[data-groove=top] .note.error:visible').count(), 0);
+    // 1 回の「元に戻す」で、溝の切り替えも戻せる
+    await page.click('[data-groove=under] .toggle label');
+    await a.settle();
+    assert.equal((await a.state()).decks[0].layers.at(-1).groove, 0);
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Control+z');
+    await a.settle();
+    assert.equal((await a.state()).decks[0].layers.at(-1).groove, 30);
+    // ラベル：文字・面・位置
+    await flow('label', 'ラベルを貼る');
+    await page.waitForSelector('[data-face=right]:visible');
+    await page.click('.chip:text-is("天地無用")');
+    await page.click('[data-face=right]');
+    await a.settle();
+    s = await a.state();
+    const label = s.finishes.find((f) => f.kind === 'label');
+    assert.deepEqual([label.text, label.faces], ['天地無用', ['front', 'right']]);
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/label.png` });
+    assert.match(await mark('label'), /done/);
+    assert.match(await mark('drawing'), /next/);
+    await a.panel('materials');
+    await page.waitForSelector('.row.material:has-text("乾燥剤")');
+    assert.match(await page.locator('.row.material:has-text("天地無用")').innerText(), /2/);
+    await a.panel('steps');
+    await page.waitForFunction(() => /手前・右の面に貼る/.test(document.querySelector('.steps')?.innerText ?? ''));
+    // キーボードだけでも選べる
+    await page.focus('[data-flow=tie]');
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Escape');
+    assert.equal(await page.evaluate(() => document.activeElement.dataset.flow), 'tie');
+    await page.click('[data-flow=drawing]');
+    await page.waitForSelector('svg text');
+  },
 };
 
 const filter = process.argv[2];
 const { chromium } = playwright();
 const [server, browser] = await Promise.all([serve(), chromium.launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] })]);
-const queue = Object.entries(tests).filter(([n]) => !filter || n.includes(filter));
+const [, part, of] = filter?.match(/^(\d+)\/(\d+)$/) ?? [];
+const queue = Object.entries(tests).filter(([n], i) => (of ? i % of === part - 1 : !filter || n.includes(filter)));
 let failed = 0;
 const worker = async () => {
   const core = bridge();

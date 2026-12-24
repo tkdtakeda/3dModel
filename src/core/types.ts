@@ -74,12 +74,16 @@ export interface Deck {
 }
 export interface DeckPreset { id: string; icon: string; summary: string; deck: Deck }
 export interface Finish {
-  id: string; name: string; kind: 'band' | 'cover'; scope: 'all' | 'load' | 'pick'; targets: string[];
+  id: string; name: string; kind: 'band' | 'cover' | 'label'; scope: 'all' | 'load' | 'pick'; targets: string[];
   way: 'over' | 'girth' | 'bore'; dir: 'x' | 'z' | 'both'; count: number; margin: number; places: number[]; groove: boolean; each: boolean; angle: number;
   width: number; thickness: number; overlap: number; ease: number; hem: 'load' | 'floor' | 'height'; hemAt: number;
+  text: string; height: number; faces: LabelFace[]; spot: [number, number];
   color: string; hidden: boolean; sample: boolean; material: Material;
 }
-export interface FinishResult { mesh: MeshData; pieces: { size: string; count: number }[]; notes: string[]; warnings: string[]; room: number; places: number[]; grooves: number; fix: '' | 'lid' }
+export type LabelFace = 'front' | 'right' | 'back' | 'left' | 'top';
+export interface FinishResult {
+  decals: { positions: number[]; uvs: number[]; indices: number[] }[];
+  mesh: MeshData; pieces: { size: string; count: number }[]; notes: string[]; warnings: string[]; room: number; places: number[]; grooves: number; fix: '' | 'lid' | 'align' }
 /** 人が直した手順。text が空なら割り出した文、members が空なら人が足した手順。 */
 export interface Step { id: string; members: string[]; text: string; note: string; sample: boolean }
 /** 画面と手順書に出す手順 */
@@ -114,7 +118,7 @@ export interface Page { width: number; height: number; items: DrawItem[] }
 export interface Drawing { pages: Page[]; warnings: string[] }
 export interface DrawingOptions { paper: 'A4' | 'A3'; style: 'drawing' | 'picture' | 'steps'; materials: boolean; showWrap: boolean; hiddenLines: boolean; reveal: boolean; date: string }
 
-export const FILE_VERSION = 5;
+export const FILE_VERSION = 6;
 export const emptyProject = (): Project => ({
   version: FILE_VERSION, name: '無題', meta: { author: '', drawingNo: '', note: '' }, parts: [], wraps: [], measures: [], extras: [], quantity: 1, steps: [], decks: [], finishes: [],
 });

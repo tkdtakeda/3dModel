@@ -71,7 +71,7 @@ fn catalog() -> Res<Value> {
         .iter()
         .map(|s| json!({ "kind": s.kind(), "label": s.label(), "icon": s.icon(), "params": s.params() }))
         .collect();
-    Ok(json!({ "kinds": kinds, "presets": shapes::presets(), "samples": samples::list(), "decks": deck::presets(), "finishes": [finish::plain("", "バンド", "band"), finish::plain("", "透明ビニール", "cover")] }))
+    Ok(json!({ "kinds": kinds, "presets": shapes::presets(), "samples": samples::list(), "decks": deck::presets(), "finishes": [finish::plain("", "バンド", "band"), finish::plain("", "透明ビニール", "cover"), finish::plain("", "ラベル", "label")] }))
 }
 
 /// 前の版のファイルを今の形にそろえる。版 1 では、敷くもの（パレット・角材）に資材の印がなかった。
@@ -107,7 +107,7 @@ pub fn dispatch(cmd: &str, payload: Value) -> Res<Value> {
             let pieces: Vec<Value> = r.pieces.iter().map(|p| json!({ "size": p.size, "count": p.count })).collect();
             let mut mesh = Mesh::default();
             for p in r.pieces { mesh.append(p.mesh) }
-            Ok(json!({ "mesh": ret(mesh.to_out())?, "pieces": pieces, "notes": r.notes, "warnings": r.warnings, "room": r.room, "places": r.places, "grooves": r.grooves, "fix": r.fix }))
+            Ok(json!({ "mesh": ret(mesh.to_out())?, "pieces": pieces, "notes": r.notes, "warnings": r.warnings, "room": r.room, "places": r.places, "grooves": r.grooves, "fix": r.fix, "decals": r.decals }))
         }
         "drawing" => {
             let a: DrawingArg = arg(payload)?;

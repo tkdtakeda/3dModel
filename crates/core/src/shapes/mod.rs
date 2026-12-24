@@ -222,6 +222,7 @@ pub fn presets() -> Vec<Preset> {
         used("枚", over(p("lid", "平らな蓋", "fa-window-minimize", wood, "lid", &[], "#d8c3a0", false, false))),
         used("枚", over(p("lid-rim", "ふち付きの上蓋", "fa-box-archive", wood, "lid", &[("rim", 60.), ("thickness", 5.)], "#d8c3a0", false, false))),
         used("枚", p("tray", "ふち付きの下蓋", "fa-inbox", wood, "lid", &[("rim", 60.), ("thickness", 5.), ("facing", 1.)], "#d8c3a0", false, true)),
+        used("袋", p("desiccant", "乾燥剤", "fa-droplet-slash", work, "box", &[("width", 150.), ("depth", 100.), ("height", 25.)], "#e8f1f6", false, false)),
         // 向きは「上」にしておき、登録し直しても上蓋とまちがえないようにする
         used("枚", p("sheet", "敷き紙", "fa-note-sticky", work, "lid", &[("thickness", 0.2), ("facing", 1.)], "#e3cfa6", false, true)),
         p("tube", "円筒（パイプ）", "fa-circle-notch", solid, "tube", &[("outer", 200.), ("inner", 160.), ("height", 500.)], "#8fb3d1", false, false),
