@@ -65,7 +65,7 @@ export async function openApp(browser, url, core, { autosave = null, library = [
     state: async () => { log.saved = null; await page.keyboard.press('Control+s'); while (!log.saved) await page.waitForTimeout(15); return log.saved; },
     cta: () => page.locator('.cta'),
     panel: (id) => page.click(`.rail [data-panel=${id}]`),
-    preset: async (id) => { const n = (await app.state()).parts.length; await page.click(`[data-preset=${id}]`); await page.waitForFunction((k) => document.querySelectorAll('.inspector .field').length > 0 || k < 0, n); await page.waitForTimeout(60); },
+    preset: async (id) => { const n = (await app.state()).parts.length; await page.evaluate((k) => { document.querySelector(`[data-preset=${k}]`).closest('details').open = true; }, id); await page.click(`[data-preset=${id}]`); await page.waitForFunction((k) => document.querySelectorAll('.inspector .field').length > 0 || k < 0, n); await page.waitForTimeout(60); },
     field: async (key, v) => { const f = page.locator(`.field[data-key=${key}] input:visible`); await f.click(); await page.keyboard.type(String(v)); await page.keyboard.press('Enter'); await page.waitForTimeout(80); },
     settle: () => page.waitForTimeout(450),
   };

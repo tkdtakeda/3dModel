@@ -152,7 +152,7 @@ pub async fn library_export(app: AppHandle, items: Vec<Value>) -> Res<Option<Str
         return Ok(None);
     };
     let path = f.into_path().map_err(|e| UserError::new(e.to_string()))?;
-    let text = serde_json::to_string_pretty(&serde_json::json!({ "tsumikiMaterials": 1, "items": items })).map_err(|e| UserError::new(e.to_string()))?;
+    let text = serde_json::to_string_pretty(&serde_json::json!({ "tsumikiMaterials": if items.iter().any(|i| i["set"].is_object()) { 2 } else { 1 }, "items": items })).map_err(|e| UserError::new(e.to_string()))?;
     write_safely(&path, text.as_bytes())?;
     Ok(Some(path.to_string_lossy().into()))
 }
@@ -170,7 +170,8 @@ pub async fn library_import(app: AppHandle) -> Res<Option<Value>> {
 fn parse_library(text: &str) -> Res<Value> {
     let v: Value = serde_json::from_str(text).map_err(|_| UserError::new("資材のファイルではないか、壊れています"))?;
     match v["tsumikiMaterials"].as_u64() {
-        Some(1) => api::dispatch("library_check", v["items"].clone()),
+        // 2：手作りの台など、いくつかの部品のまとまりを含む
+        Some(1 | 2) => api::dispatch("library_check", v["items"].clone()),
         Some(_) => Err(UserError::new("新しい版のつみき3Dで書き出されたファイルです。アプリを更新してください")),
         None => Err(UserError::new("登録した資材のファイルではありません。部品棚の「書き出す」で作ったファイルを選んでください")),
     }
@@ -230,7 +231,7 @@ mod tests {
         let p = parse(&p.to_string()).unwrap();
         let marked: Vec<_> = p["parts"].as_array().unwrap().iter().filter(|q| !q["material"].is_null()).map(|q| q["name"].as_str().unwrap()).collect();
         assert_eq!(marked, ["パレット", "まくら木", "まくら木", "まくら木", "まくら木"]);
-        assert_eq!((p["quantity"].as_u64(), p["version"].as_u64()), (Some(1), Some(3)));
+        assert_eq!((p["quantity"].as_u64(), p["version"].as_u64()), (Some(1), Some(4)));
     }
 
     #[test]
@@ -240,6 +241,6 @@ mod tests {
         assert!(parse_library(&file("null")).is_ok());
         assert!(parse_library(&file(r#"{"kind":"なし"}"#)).is_err());
         assert!(parse_library(&api::dispatch("sample", Value::from("coil-pack")).unwrap().to_string()).unwrap_err().message.contains("ではありません"));
-        assert!(parse_library(r#"{"tsumikiMaterials":2,"items":[]}"#).is_err());
+        assert!(parse_library(r#"{"tsumikiMaterials":3,"items":[]}"#).is_err());
     }
 }

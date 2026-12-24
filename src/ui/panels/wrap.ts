@@ -1,6 +1,7 @@
 /** 包む：必要な紙の寸法を上に、設定を下に置く。 */
 import type { Context, Panel } from '../../app/context';
 import type { Wrap } from '../../core/types';
+import { countThings } from '../../ops/decks';
 import { nameOf, patchWrap } from '../../ops/project';
 import { contents, related, siblings } from '../../ops/wraptree';
 import { button, h, icon, setEnabled } from '../dom';
@@ -102,7 +103,7 @@ export function wrapPanel(c: Context): Panel {
     const { wraps, parts } = c.store.project;
     const w = current();
     const { ids, wrapped } = c.actions.targets;
-    const n = ids.length;
+    const n = countThings(c.store.project, ids);
     const picked = c.store.selected.length > 0;
     // 選んでいなくても、まだ全体として包んでいないものがあれば包める
     const rest = n > 1 || !wrapped;

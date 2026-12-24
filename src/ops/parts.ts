@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { boundsOf, dropOnto, ensureShapes, place } from '../core/geometry';
 import { newId, type LibraryItem, type Part, type Preset, type Project, type Quat, type Vec3 } from '../core/types';
+import { pruneFinishes } from './finishes';
 import { contents, paperBetween, prune } from './wraptree';
 
 export const LAID: Quat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI / 2).toArray() as Quat;
@@ -195,6 +196,22 @@ export function putUnder(p: Project, id: string, targetId: string): Project {
 }
 export const addUnder = (p: Project, q: Part, targetId: string): Project => putUnder(add(p, q), q.id, targetId);
 
+/** まとまりを崩さずに、相手（1 つか、ひとまとまり）の中心の真上・真下へ動かす */
+export function placeTogether(p: Project, ids: Set<string>, target: Set<string>, where: 'top' | 'under'): Project {
+  // 相手のほうが自分に載っているときは、先に関係を切る（自分ごと動いてしまうため）
+  const cut = (q: Part, by: Set<string>): Part => (by.has(q.id) && q.restsOn && !by.has(q.restsOn) ? { ...q, restsOn: null } : q);
+  const free = { ...p, parts: p.parts.map((q) => cut(cut(q, ids), target)) };
+  const me = boundsOf(free.parts.filter((q) => ids.has(q.id))), it = boundsOf(free.parts.filter((q) => target.has(q.id)));
+  if (!me || !it) return p;
+  const d = (k: 0 | 2): number => (it.min[k] + it.max[k] - me.min[k] - me.max[k]) / 2;
+  if (where === 'top') return moveAndDrop(free, withRiders(free, ids), d(0), d(2)).project;
+  // 相手をいったんよけて自分を置き、その上へ相手を戻す
+  const lifted = withRiders(free, target);
+  const rest = { ...free, parts: free.parts.filter((q) => !lifted.has(q.id) || ids.has(q.id)) };
+  const laid = new Map(moveAndDrop(rest, ids, d(0), d(2)).project.parts.map((q) => [q.id, q]));
+  return moveAndDrop(replaceParts(free, laid), new Set([...lifted].filter((id) => !ids.has(id))), 0, 0).project;
+}
+
 export function dropToFloor(p: Project, ids: Set<string>): Project {
   const all = withRiders(p, ids);
   const low = boundsOf(p.parts.filter((q) => all.has(q.id)))?.min[1] ?? 0;
@@ -207,6 +224,12 @@ export function alignCenters(p: Project, ids: Set<string>, targetId: string): Pr
   if (!t) return p;
   const [bx, bz] = centerXZ(t);
   let out = p;
+  // ひとまとまりは、形を崩さずに中心を合わせる
+  const chosen = p.parts.filter((q) => ids.has(q.id));
+  if (chosen.length > 1 && chosen[0].group && chosen.every((q) => q.group === chosen[0].group)) {
+    const b = boundsOf(chosen)!, to = boundsOf(p.parts.filter((q) => withGroups(p, [targetId]).has(q.id)))!;
+    return shift(p, ids, [(to.min[0] + to.max[0] - b.min[0] - b.max[0]) / 2, 0, (to.min[2] + to.max[2] - b.min[2] - b.max[2]) / 2]);
+  }
   for (const id of ids) {
     const q = partById(out, id);
     if (!q || id === targetId || withRiders(out, [id]).has(targetId)) continue;
@@ -220,10 +243,14 @@ export function removeParts(p: Project, ids: Set<string>): Project {
   const wraps = prune(p.wraps, ids);
   // 支えがなくなったものは宙に浮かせず、その場で下ろす
   const orphans = p.parts.filter((q) => !ids.has(q.id) && q.restsOn && ids.has(q.restsOn)).map((q) => q.id);
-  let out: Project = { ...p, wraps, parts: p.parts.filter((q) => !ids.has(q.id)) };
+  let out: Project = { ...p, wraps, parts: p.parts.filter((q) => !ids.has(q.id)), finishes: pruneFinishes(p.finishes, ids) };
+  out = pruneDecks(out);
   for (const id of orphans) out = moveAndDrop(out, withRiders(out, [id]), 0, 0).project;
   return orphans.length ? settle(out) : out;
 }
+
+/** 部品がなくなった・ばらした台の組み方を消す */
+export const pruneDecks = (p: Project): Project => ({ ...p, decks: p.decks.filter((d) => p.parts.some((q) => q.group === d.id)) });
 
 export function duplicate(p: Project, ids: Set<string>): { project: Project; ids: string[] } {
   const src = p.parts.filter((q) => ids.has(q.id));
@@ -246,6 +273,12 @@ export function duplicate(p: Project, ids: Set<string>): { project: Project; ids
   out = { ...out, wraps: [...out.wraps, ...papers.map((w) => ({
     ...w, id: map.get(w.id)!, sample: false, set: w.set ? groups.get(w.set) ?? null : null, targets: w.targets.flatMap((t) => map.get(t) ?? []),
   }))] };
+  out = {
+    ...out,
+    decks: [...out.decks, ...p.decks.filter((d) => groups.has(d.id)).map((d) => ({ ...d, id: groups.get(d.id)!, sample: false }))],
+    // 選んだものだけに掛けたバンドなども、一緒に写す
+    finishes: [...out.finishes, ...p.finishes.filter((f) => f.scope === 'pick' && f.targets.every((t) => ids.has(t))).map((f) => ({ ...f, id: newId(), sample: false, targets: f.targets.map((t) => map.get(t)!) }))],
+  };
   const made = new Set(src.map((q) => map.get(q.id)!));
   return { project: moveAndDrop(out, made, 0, 0).project, ids: [...made] };
 }
@@ -253,8 +286,11 @@ export function duplicate(p: Project, ids: Set<string>): { project: Project; ids
 /** 載っている相手からはみ出している長さ（なければ null） */
 export function overhang(p: Project, q: Part): { base: string; x: number; z: number } | null {
   const t = partById(p, q.restsOn);
-  if (!t) return null;
-  const a = place(q), b = place(t);
+  // 蓋は荷より大きいのが普通なので、数えない
+  if (!t || q.kind === 'lid' || (q.group && q.group === t.group)) return null;
+  // 台や、同じ高さに並べた角棒は、ひとまとまりの受けとみる
+  const top = place(t).max[1];
+  const a = place(q), b = boundsOf(p.parts.filter((o) => o === t || (t.group && o.group === t.group) || (o.kind === t.kind && o.name === t.name && Math.abs(place(o).max[1] - top) < 0.5)))!;
   const over = (k: 0 | 2): number => Math.max(0, b.min[k] - a.min[k], a.max[k] - b.max[k]);
   const [x, z] = [over(0), over(2)];
   return x > 0.5 || z > 0.5 ? { base: t.name, x, z } : null;

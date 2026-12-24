@@ -23,14 +23,14 @@ pub enum Axis {
 
 impl Axis {
     /// 紙の座標（xy = 断面, z = 軸方向）から世界座標へ
-    fn to_world(self, p: DVec3) -> DVec3 {
+    pub(crate) fn to_world(self, p: DVec3) -> DVec3 {
         match self {
             Axis::X => DVec3::new(p.z, p.x, p.y),
             Axis::Y => z_to_y(p),
             Axis::Z => p,
         }
     }
-    fn to_local(self, p: DVec3) -> DVec3 {
+    pub(crate) fn to_local(self, p: DVec3) -> DVec3 {
         match self {
             Axis::X => DVec3::new(p.y, p.z, p.x),
             Axis::Y => DVec3::new(p.x, -p.z, p.y),
@@ -136,12 +136,12 @@ pub fn hull(mut pts: Vec<DVec2>) -> Vec<DVec2> {
     out
 }
 
-fn perimeter(h: &[DVec2]) -> f64 {
+pub(crate) fn perimeter(h: &[DVec2]) -> f64 {
     (0..h.len()).map(|i| h[i].distance(h[(i + 1) % h.len()])).sum()
 }
 
 /// 反時計回りの凸多角形を外へ d だけ広げる
-fn grow(h: &[DVec2], d: f64) -> Vec<DVec2> {
+pub(crate) fn grow(h: &[DVec2], d: f64) -> Vec<DVec2> {
     let n = h.len();
     (0..n)
         .map(|i| {
@@ -158,7 +158,7 @@ struct Bore {
     radius: f64,
 }
 
-fn round_axis(p: &Part) -> Option<Axis> {
+pub(crate) fn round_axis(p: &Part) -> Option<Axis> {
     let (s, params) = shapes::resolve(&p.kind, &p.params, &p.contours).ok()?;
     s.round(&params)?;
     Axis::of(p.quat() * DVec3::Y)
@@ -337,6 +337,13 @@ impl<'a> Tree<'a> {
 
 pub fn has_contents(parts: &[Part], wraps: &[Wrap], w: &Wrap) -> bool {
     !Tree { parts, wraps }.leaves(w, &mut vec![]).is_empty()
+}
+
+/// 部品の外に描くものが、包紙より外に見えるためのすき間
+pub fn skin(parts: &[Part], wraps: &[Wrap], on: &[&Part]) -> f64 {
+    let tree = Tree { parts, wraps };
+    let covers = |w: &&Wrap| !w.hidden && tree.leaves(w, &mut vec![]).iter().any(|p| on.iter().any(|q| q.id == p.id));
+    wraps.iter().filter(covers).map(|w| tree.gap(w, &mut vec![]) * 1.3 + w.thickness * w.turns).fold(0.5, f64::max)
 }
 
 /// `wraps` には、入れ子をたどるための包紙すべてを渡す。

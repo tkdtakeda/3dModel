@@ -1,10 +1,13 @@
 /** 利用者の操作 1 つひとつ。内容の変更 → 知らせ、までを受け持つ。 */
 import { backend, latestOnly, type UserError } from '../core/backend';
+import { boundsOf } from '../core/geometry';
 import { copyTable } from '../core/clipboard';
-import { ensureShapes, shapeOf } from '../core/geometry';
-import { emptyProject, newId, today, type Bom, type DrawingOptions, type FaceState, type LibraryItem, type Material, type Part, type Preset, type Project, type Reveal, type Vec3, type WrapInfo } from '../core/types';
+import { ensureShapes, shapeOf, type Box } from '../core/geometry';
+import { emptyProject, newId, today, type Bom, type Deck, type DeckPreset, type DrawingOptions, type FaceState, type Finish, type LibraryItem, type Material, type Part, type Preset, type Project, type Reveal, type Vec3, type WrapInfo } from '../core/types';
 import { addExtra, material, removeExtra, sameMaterial, type ExtraDraft } from '../ops/materials';
-import { makeRow, type RowSpec } from '../ops/arrange';
+import { deckOf, buildDeck, fromSet, putSet, rebuildDeck } from '../ops/decks';
+import { newFinish } from '../ops/finishes';
+import { chock, makeRow, stackTiers, type RowSpec, type TierSpec } from '../ops/arrange';
 import * as ops from '../ops/parts';
 import { countsOf, packProblem, packsOf, packText, repack, specOf, type PackSpec } from '../ops/packs';
 import { clearSamples, mergeSample, nameOf, newWrap, PLAIN, removeWrap, sampleCount, wrapTargets } from '../ops/project';
@@ -17,6 +20,7 @@ export class Actions {
   /** 図面の画面を、指定の出し方で開く（画面側が差し込む） */
   showDrawing: (style: DrawingOptions['style']) => void = () => {};
   selectedWrap: string | null = null;
+  selectedFinish: string | null = null;
 
   constructor(private readonly c: Omit<Context, 'actions'>) {}
 
@@ -47,14 +51,103 @@ export class Actions {
   // ── 置く ──
   addPreset(s: Preset): Promise<void> {
     return this.guard(async () => {
-      this.put(await ops.fromPreset(this.p, s), s.under);
+      const { selected } = this.c.store;
+      const near = s.kind === 'lid' && selected.length && !selected.every((q) => this.isBase(q)) ? boundsOf(selected) : null;
+      this.put(await ops.fromPreset(this.p, near ? { ...s, params: this.fitLid(s.params, near) } : s), s.under, s.over);
     });
   }
+  /** 蓋は、選んだ荷に合う大きさで出す（ふちが荷に当たらないよう、少し広げる） */
+  private fitLid(p: Record<string, number>, b: Box): Record<string, number> {
+    const more = p.rim ? p.thickness * 2 + 6 : 0;
+    const size = (k: 0 | 2): number => Math.ceil(b.max[k] - b.min[k] - 1e-6) + more;
+    return { ...p, width: size(0), depth: size(2), corner: Math.round(Math.min(size(0), size(2)) * 0.29) };
+  }
+
+  // ── 手作りの台・蓋 ──
+  addDeck(s: DeckPreset): Promise<void> {
+    return this.guard(async () => {
+      const load = this.c.store.selected.filter((q) => !q.material);
+      const b = load.length ? boundsOf(load) : null;
+      const deck: Deck = { ...structuredClone(s.deck), id: newId() };
+      if (b) {
+        // 選んだ荷が載る大きさにする
+        const up = (v: number): number => Math.max(300, Math.ceil(v / 10 - 1e-6) * 10);
+        [deck.width, deck.depth] = [up(b.max[0] - b.min[0]), up(b.max[2] - b.min[2])];
+        deck.corner = Math.round(Math.min(deck.width, deck.depth) * 0.029) * 10;
+        const wedge = deck.layers.find((l) => l.section === 'wedge');
+        if (wedge) wedge.span = Math.round(deck.width * 0.064) * 10;
+      }
+      this.putGroup(await buildDeck(deck), deck, deck.place, deck.name);
+    });
+  }
+  private putGroup(parts: Part[], deck: Deck | null, place: 'under' | 'top', name: string): void {
+    const { selection, selected } = this.c.store;
+    // 資材だけを選んでいるときの「下に敷く」は、意図がはっきりしないので横に置く
+    const target = selected.length && (place === 'top' || selected.some((q) => !q.material)) ? selection : new Set<string>();
+    const first = !this.p.parts.length;
+    const near = selected[0]?.name;
+    this.c.store.commit(putSet(this.p, parts, deck, target, place));
+    this.c.store.select(parts.map((q) => q.id));
+    this.frame(first);
+    this.told('ok', !target.size ? `「${name}」を置きました` : place === 'top' ? `「${near}」の上に当てました` : `「${near}」の下に敷きました`);
+  }
+  private pendingDeck: { deck: Deck; session: number; merge: string } | null = null;
+  private onDeckError: (e: UserError | null) => void = () => {};
+  /** 入力の途中（計算待ち・矛盾の直し中）も含めた、今の組み方 */
+  deckNow(id: string): Deck | undefined { return this.pendingDeck?.deck.id === id ? this.pendingDeck.deck : this.p.decks.find((d) => d.id === id); }
+  private readonly rebuildLatest = latestOnly(
+    (a: { deck: Deck; session: number; merge: string }) => buildDeck(a.deck),
+    (parts, a) => {
+      if (this.pendingDeck === a) this.pendingDeck = null;
+      const all = this.c.store.selected.some((q) => q.group === a.deck.id);
+      this.onDeckError(null);
+      this.c.store.commit(rebuildDeck(this.p, a.deck, parts), a.merge && `deck:${a.deck.id}:${a.merge}`, a.session);
+      if (all) this.c.store.select(this.p.parts.filter((q) => q.group === a.deck.id).map((q) => q.id));
+    },
+    (e) => this.onDeckError(e),
+  );
+  editDeck(id: string, patch: Partial<Deck>, onError: (e: UserError | null) => void, merge = ''): void {
+    const now = this.deckNow(id);
+    if (!now) return;
+    this.pendingDeck = { deck: { ...now, ...patch }, session: this.c.store.session, merge };
+    this.onDeckError = onError;
+    this.rebuildLatest(this.pendingDeck);
+  }
+  registerSet(name: string): Promise<void> {
+    return this.guard(async () => {
+      const parts = this.c.store.selected, b = boundsOf(parts);
+      if (!b) return;
+      const deck = deckOf(this.p, parts) ?? null;
+      const size = [0, 2, 1].map((k) => Math.round((b.max[k] - b.min[k]) * 10) / 10).join('×');
+      await this.c.library.put({ name, size, ...(deck?.material ?? material('枚')), shape: null, set: { parts, deck } });
+      this.c.toasts.show('ok', `「${name}」を部品棚の「登録した資材」に入れました`);
+    });
+  }
+
+  // ── バンド・ビニール ──
+  addFinish(model: Finish): void {
+    const parts = this.c.store.selected.length ? this.c.store.selected : this.p.parts;
+    const b = boundsOf(parts);
+    if (!b) return;
+    const f = newFinish(this.p, model, this.c.store.selection, { size: Math.min(b.max[0] - b.min[0], b.max[2] - b.min[2]) });
+    this.selectedFinish = f.id;
+    this.c.store.commit({ ...this.p, finishes: [...this.p.finishes, f] });
+    this.openPanel('finish');
+    this.told('ok', model.kind === 'band' ? 'バンドを掛けました。掛け方と本数は左で変えられます' : 'ビニールをかぶせました');
+  }
   /** 選んでいる部品との関係を見て、敷く・載せる・横に置くを決める */
-  private put(part: Part, under: boolean): void {
+  private put(part: Part, under: boolean, over = false): void {
     const chosen = this.c.store.selected;
+    const set = chosen.length > 1 && chosen.every((q) => q.group && q.group === chosen[0].group);
+    if (set) {
+      // ひとまとまり（手作りの台など）を選んでいるときは、その全体を 1 つの相手とみる
+      const base = chosen.every((q) => this.isBase(q));
+      const how = base ? (part.kind === 'pallet' ? 'under' : 'top') : over ? 'top' : under ? 'under' : null;
+      this.putGroupPart(part, how);
+      return;
+    }
     const near = chosen.length === 1 ? chosen[0] : undefined;
-    const how = near ? this.relationTo(near, under, part.kind) : 'beside';
+    const how = near ? (over && !this.isBase(near) ? 'top' : this.relationTo(near, under, part.kind)) : 'beside';
     let next: Project, message: string;
     if (near && how === 'under') {
       next = ops.addUnder(this.p, part, near.id);
@@ -75,6 +168,13 @@ export class Actions {
     this.c.store.select([part.id]);
     this.frame(this.p.parts.length === 1);
     this.told('ok', message);
+  }
+  private putGroupPart(part: Part, how: 'under' | 'top' | null): void {
+    const name = this.p.decks.find((d) => d.id === this.c.store.selected[0].group)?.name ?? this.c.store.selected[0].name;
+    this.c.store.commit(putSet(this.p, [part], null, how ? this.c.store.selection : new Set(), how ?? 'under'));
+    this.c.store.select([part.id]);
+    this.frame();
+    this.told('ok', how === 'top' ? `「${name}」の上に載せました` : how ? `「${name}」の下に敷きました` : `「${part.name}」を置きました`);
   }
   /** パレットはいちばん下、角材・松板はその上、製品はさらに上。資材どうしは横に置く。 */
   private relationTo(near: Part, under: boolean, kind: string): 'under' | 'top' | 'beside' {
@@ -156,8 +256,13 @@ export class Actions {
   }
   useLibrary(i: LibraryItem): Promise<void> {
     return this.guard(async () => {
+      if (i.set) {
+        const s = await fromSet(i);
+        this.putGroup(s.parts, s.deck, s.deck?.place ?? 'under', i.name);
+        return;
+      }
       const part = await ops.fromLibrary(i);
-      if (part) this.put(part, true);
+      if (part) this.put(part, part.kind !== 'lid' || part.params.facing === 1, part.kind === 'lid' && part.params.facing === 0);
       else {
         const { name, size, code, unit, note } = i;
         this.c.store.commit(addExtra(this.p, { name, size, count: 1, material: { code, unit, note } }));
@@ -228,25 +333,31 @@ export class Actions {
   }
 
   // ── 重ねる・そろえる ──
-  private async relate(hint: string, told: (t: Part) => string, fn: (p: Project, ids: Set<string>, target: string) => Project): Promise<void> {
+  private async relate(hint: string, told: (t: Part) => string, fn: (p: Project, ids: Set<string>, target: string) => Project, together?: 'top' | 'under'): Promise<void> {
     const ids = new Set(this.c.store.selection);
     const t = ops.partById(this.p, await this.c.interaction.pick(hint, ids));
     if (!t) return;
-    this.c.store.commit(fn(this.p, ids, t.id));
+    const target = ops.withGroups(this.p, [t.id]);
+    // まとまりは、形を崩さずに動かす
+    this.c.store.commit(together && ids.size + target.size > 2 ? ops.placeTogether(this.p, ids, target, together) : fn(this.p, ids, t.id));
     this.c.store.select(ids);
     this.frame();
     this.told('ok', told(t));
   }
   stackOn = (): Promise<void> => this.relate('上に載せる：載せる相手をクリック（Esc でやめる）', (t) => `「${t.name}」の上に載せました`,
-    (p, ids, t) => [...ids].reduce((q, id) => ops.putOnTop(q, id, t), p));
+    (p, ids, t) => [...ids].reduce((q, id) => ops.putOnTop(q, id, t), p), 'top');
   slideUnder = (): Promise<void> => this.relate('下に入れる：相手をクリック（Esc でやめる）', (t) => `「${t.name}」の下に入れました`,
-    (p, ids, t) => [...ids].reduce((q, id) => ops.putUnder(q, id, t), p));
+    (p, ids, t) => [...ids].reduce((q, id) => ops.putUnder(q, id, t), p), 'under');
   center = (): Promise<void> => this.relate('中心をそろえる：相手をクリック（Esc でやめる）', (t) => `「${t.name}」と中心をそろえました`, ops.alignCenters);
   toFloor(): void { this.c.store.commit(ops.dropToFloor(this.p, new Set(this.c.store.selection))); }
 
   // ── まとめる・複製・隠す・消す ──
-  group(): void { this.patchSelected({ group: newId() }); this.told('ok', 'まとめました。1 つ選ぶと全部動きます'); }
-  ungroup(): void { this.patchSelected({ group: null }); this.told('ok', 'ばらしました'); }
+  group(): void { this.regroup(newId()); this.told('ok', 'まとめました。1 つ選ぶと全部動きます'); }
+  private regroup(group: string | null): void {
+    const ids = this.c.store.selection;
+    this.c.store.commit(ops.pruneDecks({ ...this.p, parts: this.p.parts.map((q) => (ids.has(q.id) ? { ...q, group } : q)) }));
+  }
+  ungroup(): void { this.regroup(null); this.told('ok', 'ばらしました'); }
   makeRow(id: string, spec: RowSpec): void {
     try {
       const r = makeRow(this.p, id, spec);
@@ -255,6 +366,21 @@ export class Actions {
       this.frame();
       this.told('ok', `${r.ids.length} 個を並べました`);
     } catch (e) { this.fail(e); }
+  }
+  private arranged(r: { project: Project; ids: string[] }, text: string): void {
+    this.c.store.commit(r.project);
+    this.c.store.select(r.ids);
+    this.frame();
+    this.told('ok', text);
+  }
+  stackTiers(id: string, s: TierSpec): Promise<void> {
+    return this.guard(async () => this.arranged(await stackTiers(this.p, id, s), `${s.tiers} 段に積みました`));
+  }
+  chock(id: string): Promise<void> {
+    return this.guard(async () => {
+      const wedge = this.c.catalog.presets.find((s) => s.id === 'wedge')!;
+      this.arranged(await chock(this.p, id, wedge.params), '両側に台形の枕木を当てました。寸法は枕木をクリックすると変えられます');
+    });
   }
   duplicate(): void {
     const r = ops.duplicate(this.p, new Set(this.c.store.selection));

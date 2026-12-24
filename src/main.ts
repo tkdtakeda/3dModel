@@ -22,13 +22,14 @@ import { measurePanel } from './ui/panels/measure';
 import { samplesPanel } from './ui/panels/samples';
 import { stepsPanel } from './ui/panels/steps';
 import { shelfPanel } from './ui/panels/shelf';
+import { finishPanel } from './ui/panels/finish';
 import { wrapPanel } from './ui/panels/wrap';
 import { applySavedDensity, settingsPanel } from './ui/settings';
 import { Toasts } from './ui/toast';
 import { topbar } from './ui/topbar';
 import { Annotations } from './view3d/annotations';
 import { Interaction } from './view3d/interaction';
-import { PartsLayer, WrapLayer } from './view3d/layers';
+import { FinishLayer, PartsLayer, WrapLayer } from './view3d/layers';
 import { Stage, type Side } from './view3d/scene';
 
 const HINT = 'ドラッグ：部品を動かす　／　何もない所をドラッグ：見る向きを回す　／　右ドラッグ：ずらす　／　ホイール：拡大';
@@ -47,10 +48,11 @@ async function start(root: HTMLElement): Promise<void> {
   const stage = new Stage(canvas);
   const parts = new PartsLayer(stage, store);
   const wraps = new WrapLayer(stage, store);
+  const finishes = new FinishLayer(stage, store);
   const notes = new Annotations(stage, labels, store);
   const interaction = new Interaction(stage, parts, notes, store);
   const library = new Library();
-  const base = { library, store, catalog, stage, notes, wraps, interaction, toasts };
+  const base = { library, store, catalog, stage, notes, wraps, finishes, interaction, toasts };
   const actions = new Actions(base as Omit<Context, 'actions'>);
   const c: Context = { ...base, actions };
 
@@ -59,7 +61,7 @@ async function start(root: HTMLElement): Promise<void> {
   const top = topbar(c, trace, drawing);
 
   // ── 左のアイコン列とパネル ──
-  const work: Panel[] = [shelfPanel(c), wrapPanel(c), measurePanel(c), materialsPanel(c), stepsPanel(c), listPanel(c)];
+  const work: Panel[] = [shelfPanel(c), wrapPanel(c), finishPanel(c), measurePanel(c), materialsPanel(c), stepsPanel(c), listPanel(c)];
   const extra: Panel[] = [samplesPanel(c), settingsPanel()];
   const panels = new Map([...work, ...extra].map((p) => [p.id, p]));
   const drawer = h('aside', { class: 'drawer', hidden: true });

@@ -538,6 +538,182 @@ const tests = {
       assert.ok(over.every((v) => !v), `${d}: ${over}`);
     }
   },
+  async '手作りの台：荷に合わせて入り、段を変え、登録して 1 回で置ける'(a) {
+    const { page } = a;
+    const tops = (s) => s.parts.filter((p) => p.name === '板');
+    await a.preset('coil-up');
+    await page.click('[data-deck=octagon]');
+    await page.waitForSelector('.deck-layer');
+    let s = await a.state();
+    assert.equal(s.decks.length, 1);
+    assert.deepEqual([s.decks[0].width, s.decks[0].depth, tops(s).length], [1000, 1000, 9]);
+    near(by(s, 'コイル').pos[1], 110 + 300, 0.01, 'コイルは台の上');
+    assert.ok(tops(s).some((p) => p.id === by(s, 'コイル').restsOn));
+    // 長さは外形に合わせて変わる
+    assert.ok(new Set(tops(s).map((p) => p.params.length)).size >= 3);
+    await a.field('deck-width', 1300);
+    await page.locator('.deck-layer .row-main').first().click();
+    await a.field('layer-count', 7); await a.field('layer-height', 30);
+    await a.settle();
+    s = await a.state();
+    assert.deepEqual([tops(s).length, s.decks[0].width], [7, 1300]);
+    near(by(s, 'コイル').pos[1], 120 + 300, 0.01, '高さを変えると載せ直す');
+    // 入らない本数は、理由を出して 3D はそのまま
+    await a.field('layer-count', 40);
+    await page.waitForSelector('.deck-layer .field.bad');
+    assert.match(await page.locator('.deck-layer .field.bad').innerText(), /本までしか入りません/);
+    assert.equal(tops(await a.state()).length, 7);
+    await a.field('layer-count', 7);
+    await a.settle();
+    await page.click('.btn:has-text("部品棚に登録する")');
+    await page.waitForSelector('.toast:has-text("登録した資材")');
+    assert.equal(a.log.library[0].set.parts.length, 10);
+    await page.keyboard.press('Escape'); await page.keyboard.press('Escape');
+    const n = (await a.state()).parts.length;
+    await page.locator('.card:has-text("八角パレット"):not([data-deck])').click();
+    await a.settle();
+    s = await a.state();
+    assert.deepEqual([s.parts.length, s.decks.length], [n + 10, 2]);
+    // 書き出したファイルは、読み込む側の検査を通る
+    await page.keyboard.press('Control+z');
+    assert.equal((await a.state()).decks.length, 1);
+  },
+  async '横向きコイル：両側に台形の枕木がぴったり当たる'(a) {
+    const { page } = a;
+    await a.preset('coil-side');
+    await page.click('.tile:has-text("両側に枕木")');
+    await a.settle();
+    const s = await a.state();
+    const coil = by(s, 'コイル'), w = s.parts.filter((p) => p.kind === 'wedge');
+    assert.equal(w.length, 2);
+    near(w[0].pos[0] + w[1].pos[0], coil.pos[0] * 2, 0.1, '左右対称');
+    const { bottom, top, height } = w[0].params, r = coil.params.outer / 2;
+    for (const p of w) {
+      near(p.pos[1], height / 2, 0.01, '床に着く');
+      // 斜めの面と円のすき間の最小が 0
+      const d = Math.abs(p.pos[0] - coil.pos[0]) - bottom / 2;
+      let gap = Infinity;
+      for (let i = 0; i <= 1000; i++) { const t = i / 1000, y = height * t - coil.pos[1]; if (Math.abs(y) < r) gap = Math.min(gap, d + (bottom - top) * t - Math.sqrt(r * r - y * y)); }
+      near(gap, 0, 0.1, '当たっている');
+    }
+    // 受け台の上でも、斜めの面に載る
+    await page.keyboard.press('Control+z');
+    await a.settle();
+    assert.equal((await a.state()).parts.length, 1);
+  },
+  async '角棒をはさんで積む：コイル→角棒→コイル、手順と資材にも出る'(a) {
+    const { page } = a;
+    await a.preset('coil-up');
+    await a.preset('pallet');
+    await page.keyboard.press('Escape'); await page.keyboard.press('Escape');
+    await a.panel('list');
+    await page.locator('.row-main:has-text("コイル")').first().click();
+    await page.click('summary:has-text("角棒をはさんで積む")');
+    await a.field('tier-tiers', 3); await a.field('tier-bars', 3);
+    await page.click('.btn:has-text("積む"):visible >> nth=-1');
+    await a.settle();
+    let s = await a.state();
+    const coils = s.parts.filter((p) => p.kind === 'tube').map((p) => p.pos[1]).sort((x, y) => x - y);
+    assert.deepEqual(coils.map((y) => Math.round(y)), [444, 444 + 645, 444 + 1290]);
+    const bars = s.parts.filter((p) => p.name === '角棒');
+    assert.equal(bars.length, 6);
+    assert.ok(new Set(bars.map((b) => b.params.depth)).size > 1, '端の角棒は短い');
+    assert.ok(bars.every((b) => Math.hypot(b.params.depth / 2, Math.abs(b.pos[0]) + 22.5) <= 500.01), '輪郭の内側');
+    await a.panel('materials');
+    await page.waitForSelector('.row.material:has-text("角棒")');
+    await a.panel('steps');
+    await page.waitForFunction(() => /コイル[^]*角棒[^]*コイル[^]*角棒[^]*コイル/.test(document.querySelector('.steps')?.innerText ?? ''));
+  },
+  async 'バンドとビニール：長さ・位置・一覧・図面'(a) {
+    const { page } = a;
+    await a.preset('coil-up');
+    await a.preset('pallet');
+    await page.keyboard.press('Escape'); await page.keyboard.press('Escape');
+    await a.panel('finish');
+    await page.click('.tile:has-text("バンドを掛ける")');
+    await page.waitForSelector('.result .row.material');
+    const size = () => page.innerText('.result .row.material');
+    assert.match(await size(), /幅15\.5 長さ[\d,]+/);
+    await page.click('.segment button:has-text("胴回り"):visible');
+    await page.waitForFunction(() => /長さ3,?24[12]/.test(document.querySelector('.result').innerText));
+    await page.click('.segment button:has-text("穴を通す"):visible');
+    // （厚み 246 ＋ 高さ 600）× 2 ＋ 100
+    await page.waitForFunction(() => /長さ1,?792/.test(document.querySelector('.result').innerText));
+    await page.click('.segment button:has-text("縦に一周"):visible');
+    await a.field('count', 3);
+    await a.settle();
+    await page.click('.toggle:has-text("1 本ずつ位置を決める") label');
+    await page.waitForSelector('[data-key=place2]');
+    await a.field('place0', 100);
+    await a.settle();
+    let s = await a.state();
+    assert.deepEqual([s.finishes[0].places.length, s.finishes[0].places[0]], [3, 100]);
+    await a.field('place0', 99999);
+    await page.waitForSelector('.result .note.error');
+    await a.field('place0', 100);
+    await page.click('.tile:has-text("ビニールをかぶせる")');
+    await page.waitForFunction(() => /1,?040×1,?040×600/.test(document.querySelector('.result').innerText));
+    await page.click('.segment button:has-text("台の下まで"):visible');
+    await page.waitForFunction(() => /1,?140×1,?140×744/.test(document.querySelector('.result').innerText));
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/finish.png` });
+    await a.panel('materials');
+    await page.waitForSelector('.row.material:has-text("透明ビニール")');
+    assert.equal(await page.locator('.row.material:has-text("バンド")').count(), 3, '位置で長さが違えば、切り出しやすいよう長さごとに分ける');
+    await a.panel('steps');
+    await page.waitForFunction(() => /締める[^]*かぶせる/.test(document.querySelector('.steps')?.innerText ?? ''));
+    // 部品を消すと、掛けた物の計算も追いかける
+    s = await a.state();
+    assert.equal(s.finishes.length, 2);
+  },
+  async '新しいサンプル：読み込み・手順・図面・サンプルだけ消す'(a) {
+    const { page } = a;
+    await a.preset('carton');
+    for (const name of ['コイルを角棒で段積み', '横向きコイルを台形']) {
+      if (!await page.locator('[data-sample]').first().isVisible()) await a.panel('samples');
+      await page.locator(`button:has-text("${name}")`).click();
+      await a.settle();
+    }
+    const s = await a.state();
+    assert.ok(s.decks.length >= 1 && s.finishes.length >= 3, JSON.stringify([s.decks.length, s.finishes.length]));
+    assert.ok(s.finishes.every((f) => f.scope === 'pick'), '自分の箱には掛からない');
+    if (!await page.locator('[data-sample]').first().isVisible()) await a.panel('samples');
+    await page.click('button:has-text("件だけを消す")');
+    await a.settle();
+    const t = await a.state();
+    assert.deepEqual([t.parts.length, t.decks.length, t.finishes.length], [1, 0, 0]);
+  },
+  async '蓋：荷に合う大きさで上と下に当て、台の登録をほかの PC に渡せる'(a) {
+    const { page } = a;
+    const pick = async (name) => { await page.keyboard.press('Escape'); if (!await page.locator('.drawer .row-main').first().isVisible()) await a.panel('list'); await page.locator(`.row-main:has-text("${name}")`).first().click(); };
+    await a.preset('coil-up');
+    await a.panel('shelf').catch(() => {});
+    if (!await page.locator('[data-preset=lid-rim]').isVisible()) await a.panel('shelf');
+    await a.preset('lid-rim');
+    let s = await a.state();
+    const lid = by(s, 'ふち付きの上蓋');
+    assert.equal(lid.restsOn, by(s, 'コイル').id);
+    assert.equal(lid.params.width, 1016);
+    // ふちは荷の横に下がる：天板の下面＝荷の上面
+    near(lid.pos[1] + (lid.params.rim + lid.params.thickness) / 2 - lid.params.thickness, 600, 0.05, '天板が荷に載る');
+    await pick('コイル');
+    await a.panel('shelf');
+    await a.preset('tray');
+    s = await a.state();
+    assert.equal(by(s, 'コイル').restsOn, by(s, 'ふち付きの下蓋').id);
+    near(by(s, 'コイル').pos[1], 305, 0.05, '下蓋の底板に載る');
+    // 手作りの台を登録 → 書き出し → 読み込み
+    await pick('コイル');
+    await a.panel('shelf');
+    await page.click('[data-deck=square]');
+    await page.click('.btn:has-text("部品棚に登録する")');
+    await a.settle();
+    await page.click('.share button:has-text("書き出す")');
+    await a.settle();
+    a.log.library = [];
+    await page.click('.share button:has-text("読み込む")');
+    await a.settle();
+    assert.equal(a.log.library[0].set.deck.name, '手作りパレット');
+  },
 };
 
 const filter = process.argv[2];

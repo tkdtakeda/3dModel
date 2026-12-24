@@ -153,6 +153,22 @@ export class Segment<T extends string> {
   }
 }
 
+/** 番号で持つ選択肢（数値の欄と同じ使い方ができる） */
+export class ChoiceField {
+  readonly el: HTMLElement;
+  private readonly seg: Segment<string>;
+  private readonly note = h('div', { class: 'field-note' });
+  constructor(spec: { key: string; label: string; choices: string[]; onInput: (v: number) => void }) {
+    this.seg = new Segment(spec.label, spec.choices.map((label, i) => ({ value: String(i), label })), (v) => spec.onInput(Number(v)));
+    this.el = this.seg.el;
+    this.el.dataset.key = spec.key;
+    this.el.classList.add('span');
+    this.el.append(this.note);
+  }
+  set(v: number): void { this.seg.set(String(v)); }
+  error(message: string | null): void { this.el.classList.toggle('bad', !!message); this.note.textContent = message ?? ''; }
+}
+
 /** 感覚で決める大きさ。動かしている間も 3D に反映する。 */
 export class RangeField {
   readonly el: HTMLElement;

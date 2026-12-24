@@ -1,5 +1,7 @@
 //! サンプル。乱数は使わず、いつ読み込んでも同じものが出る。
 use crate::model::{Contours, Extra, Material, Meta, Part, Project, Reveal, Step, Wrap, FILE_VERSION};
+use crate::deck::{self, Deck};
+use crate::finish::{self, Finish};
 use crate::shapes;
 use glam::DQuat;
 use serde::Serialize;
@@ -20,6 +22,8 @@ pub fn list() -> Vec<SampleInfo> {
         s("coil-pack", "包装を試す", "コイルをパレットに載せて包装", "穴が上向き・内側も包む", "fa-compact-disc"),
         s("plates", "包装を試す", "板 60 枚を 10 枚ずつ包み、全体も包む", "二重の包装・中身を見せた姿", "fa-layer-group"),
         s("coil-side", "包装を試す", "横向きコイル 2 個と、まくら木", "穴が横向き・1 個ずつ包む", "fa-ring"),
+        s("tower", "台・バンド・ビニールを試す", "コイルを角棒で段積み、八角パレットと蓋", "穴が上・バンドと透明ビニール", "fa-bars-staggered"),
+        s("cradle", "台・バンド・ビニールを試す", "横向きコイルを台形の枕木で受ける", "手作りの受け台・胴と穴のバンド", "fa-play"),
         s("cartons", "まとめて包む", "段ボール 8 箱をまとめ包み", "2 段積み・上だけ当て紙", "fa-boxes-stacked"),
         s("shapes", "形と図面を試す", "基本の形を並べた見本", "円柱・角柱・円すい・球", "fa-shapes"),
         s("traced", "形と図面を試す", "なぞって作った部品の例", "穴あき板とローラー", "fa-draw-polygon"),
@@ -112,6 +116,61 @@ fn coil_side() -> (Vec<Part>, Vec<Wrap>) {
     (parts, wraps)
 }
 
+fn made(id: &str, name: &str, preset: usize, size: (f64, f64), y: f64) -> (Vec<Part>, Deck) {
+    let deck = Deck { id: id.into(), name: name.into(), width: size.0, depth: size.1, as_one: true, sample: true, ..deck::presets().remove(preset).deck };
+    let mut parts = deck.build().expect("サンプルの台は正しいこと");
+    for p in &mut parts { p.pos[1] += y }
+    (parts, deck)
+}
+fn finish(id: &str, name: &str, kind: &str) -> Finish {
+    Finish { sample: true, ..finish::plain(id, name, kind) }
+}
+
+/// 穴を上に向けたコイルを、角棒をはさんで積む
+fn tower() -> Project {
+    let (mut parts, base) = made("s-base", "八角パレット", 0, (1100., 1100.), 0.);
+    let coil = |id: &str, y: f64, on: &str| part(id, "コイル", "tube", &[("outer", 1000.), ("inner", 508.), ("height", 300.)], [0., y, 0.]).on(on);
+    parts.push(coil("s-coil0", 260., "s-base-board-4"));
+    for (i, x) in [-350., 0., 350.].into_iter().enumerate() {
+        let length = if i == 1 { 1000. } else { 700. };
+        parts.push(part(&format!("s-bar{i}"), "角棒", "box", &[("width", 45.), ("depth", length), ("height", 45.)], [x, 432.5, 0.]).color("#c99d63").used("W-4545", "本").on("s-coil0"));
+    }
+    parts.push(coil("s-coil1", 605., "s-bar0"));
+    let (mut lid, top) = made("s-lid", "八角の木の蓋", 3, (1100., 1100.), 755.);
+    for p in lid.iter_mut().filter(|p| p.rests_on.is_none()) { p.rests_on = Some("s-coil1".into()) }
+    parts.extend(lid);
+    let mut bore = finish("s-bore", "コイルのバンド", "band");
+    (bore.way, bore.count, bore.angle) = ("bore".into(), 3, 30.);
+    let mut over = finish("s-over", "PPバンド", "band");
+    (over.dir, over.margin) = ("both".into(), 300.);
+    let mut bag = finish("s-bag", "透明ビニール", "cover");
+    bag.hem = "floor".into();
+    project(parts, vec![], vec![base, top], vec![bore, over, bag])
+}
+
+fn cradle() -> Project {
+    let (mut parts, base) = made("s-base", "コイルの受け台", 2, (1100., 900.), 0.);
+    // 斜めの面（内側の下端 ±190、上端 ±310、高さ 110）に、直径 1000 の円が接する高さ
+    let mut lift: f64 = 0.;
+    for i in 0..=2000 {
+        let t = i as f64 / 2000.;
+        let (x, y) = (190. + 120. * t, 110. * t);
+        lift = lift.max(y + (500f64.powi(2) - x * x).sqrt());
+    }
+    parts.push(part("s-coil", "コイル", "tube", &[("outer", 1000.), ("inner", 508.), ("height", 600.)], [0., 110. + lift.max(500.), 0.]).lay().on("s-base-wedge-0"));
+    let mut girth = finish("s-girth", "胴のバンド", "band");
+    (girth.way, girth.margin) = ("girth".into(), 120.);
+    let mut bore = finish("s-bore", "穴のバンド", "band");
+    (bore.way, bore.count, bore.angle) = ("bore".into(), 3, 90.);
+    let mut over = finish("s-over", "PPバンド", "band");
+    over.margin = 200.;
+    project(parts, vec![], vec![base], vec![girth, bore, over])
+}
+
+fn project(parts: Vec<Part>, wraps: Vec<Wrap>, decks: Vec<Deck>, finishes: Vec<Finish>) -> Project {
+    Project { version: FILE_VERSION, name: String::new(), meta: Meta::default(), parts, wraps, measures: vec![], extras: vec![], quantity: 1, steps: vec![], decks, finishes }
+}
+
 fn cartons() -> (Vec<Part>, Vec<Wrap>) {
     let mut parts = vec![part("s-pallet", "パレット", "pallet", &[], [0., 72., 0.]).color(WOOD).used("P-1100", "枚")];
     for layer in 0..2 {
@@ -167,7 +226,9 @@ fn extra(name: &str, size: &str, count: u32, code: &str, unit: &str, note: &str)
 }
 
 pub fn build(id: &str) -> Option<Project> {
+    let whole = match id { "tower" => Some(tower()), "cradle" => Some(cradle()), _ => None };
     let (parts, wraps) = match id {
+        _ if whole.is_some() => (vec![], vec![]),
         "coil-pack" => coil_pack(),
         "plates" => plates(),
         "coil-side" => coil_side(),
@@ -177,6 +238,9 @@ pub fn build(id: &str) -> Option<Project> {
         _ => return None,
     };
     let title = list().into_iter().find(|s| s.id == id)?.title;
+    if let Some(p) = whole {
+        return Some(Project { name: title.into(), ..p });
+    }
     // 図に描かない資材も添えた例
     let (extras, quantity) = match id {
         "plates" => (vec![extra("乾燥剤", "", 4, "D-100", "個", ""), extra("角当て（紙）", "50×50×1000", 8, "K-5050", "本", "上下の角"), extra("PPバンド", "幅 15.5", 3, "", "本", "")], 5),
@@ -195,7 +259,7 @@ pub fn build(id: &str) -> Option<Project> {
         ],
         _ => vec![],
     };
-    Some(Project { version: FILE_VERSION, name: title.into(), meta: Meta::default(), parts, wraps, measures: vec![], extras, quantity, steps })
+    Some(Project { name: title.into(), extras, quantity, steps, ..project(parts, wraps, vec![], vec![]) })
 }
 
 #[cfg(test)]
@@ -210,6 +274,9 @@ mod tests {
             assert!(low.abs() < 1e-6, "{} の底が床にない: {low}", s.id);
             for w in &p.wraps {
                 crate::wrap::wrap(&p.parts, &p.wraps, w).unwrap();
+            }
+            for f in &p.finishes {
+                crate::finish::make(&p.parts, &p.wraps, f).unwrap();
             }
             let part_ids: Vec<_> = p.parts.iter().map(|q| &q.id).collect();
             assert!(p.parts.iter().filter_map(|q| q.rests_on.as_ref()).all(|r| part_ids.contains(&r)));

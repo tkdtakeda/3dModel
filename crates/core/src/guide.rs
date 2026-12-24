@@ -59,7 +59,7 @@ struct Seat<'a> {
 }
 
 /// 下にあるものを調べ、置く順（段）を決める。複数の物にまたがって載り、相手が記録されていないものは位置から探す。
-fn seats<'a>(parts: &[&'a Part], sets: &HashSet<&str>) -> Res<Vec<Seat<'a>>> {
+fn seats<'a>(parts: &[&'a Part], sets: &HashSet<&str>, decks: &[crate::deck::Deck]) -> Res<Vec<Seat<'a>>> {
     let mut boxes = vec![];
     for p in parts {
         boxes.push(shapes::part_mesh(p)?.bounds());
@@ -80,9 +80,9 @@ fn seats<'a>(parts: &[&'a Part], sets: &HashSet<&str>) -> Res<Vec<Seat<'a>>> {
             let top = near.iter().map(|&j| boxes[j].1.y).fold(0., f64::max);
             below = near.into_iter().filter(|&j| boxes[j].1.y > top - 1.).collect();
         }
-        let same_set = |j: usize| q.group.as_deref().is_some_and(|g| sets.contains(g)) && parts[j].group == q.group;
+        let same_set = |j: usize| q.group.as_deref().is_some_and(|g| sets.contains(g) || decks.iter().any(|d| d.as_one && d.id == g)) && parts[j].group == q.group;
         let level = below.iter().filter_map(|&j| out[j].as_ref().map(|s| s.level + !same_set(j) as usize)).max().unwrap_or(0);
-        let under = below.iter().map(|&j| base_name(&parts[j].name).to_string()).collect();
+        let under = below.iter().map(|&j| decks.iter().find(|d| d.as_one && Some(&d.id) == parts[j].group.as_ref()).map_or(base_name(&parts[j].name), |d| &d.name).to_string()).collect();
         out[i] = Some(Seat { part: q, level, under });
     }
     Ok(out.into_iter().flatten().collect())
@@ -108,15 +108,23 @@ fn place_text(group: &[&Seat], set: bool) -> Res<String> {
 fn derive(project: &Project) -> Res<Vec<StepView>> {
     let shown: Vec<&Part> = project.parts.iter().filter(|p| !p.hidden).collect();
     let sets: HashSet<&str> = project.wraps.iter().filter_map(|w| w.set.as_deref()).collect();
-    let seats = seats(&shown, &sets)?;
+    let seats = seats(&shown, &sets, &project.decks)?;
 
     // ── 置く：同じ段の同じものは 1 つの手順にまとめる ──
     let mut groups: Vec<(String, Vec<&Seat>)> = vec![];
     for s in &seats {
         let set = s.part.group.as_deref().filter(|g| sets.contains(g));
+        // 1 つの物として数える台は 1 手順、材ごとに数える台は段ごとに 1 手順（長さの違う板で分けない）
+        let deck = project.decks.iter().find(|d| Some(&d.id) == s.part.group.as_ref());
         let key = match set {
+            _ if deck.is_some_and(|d| d.as_one) => format!("deck|{}", deck.map_or("", |d| &d.id)),
+            _ if deck.is_some() => format!("layer|{}|{}|{}", s.part.group.as_deref().unwrap_or(""), s.level, base_name(&s.part.name)),
             Some(g) => format!("set|{g}"),
-            None => format!("{}|{}|{}|{}|{}", s.level, s.part.kind, base_name(&s.part.name), shapes::pieces(s.part)?.1, s.part.material.is_some()),
+            // 資材は、長さ違いを混ぜて並べても 1 回の作業。寸法は手順の「使う資材」に出る。
+            None => match &s.part.material {
+                Some(m) => format!("use|{}|{}|{}|{}", s.level, s.part.kind, base_name(&s.part.name), m.unit),
+                None => format!("{}|{}|{}|{}", s.level, s.part.kind, base_name(&s.part.name), shapes::pieces(s.part)?.1),
+            },
         };
         match groups.iter_mut().find(|g| g.0 == key) {
             Some(g) => g.1.push(s),
@@ -143,7 +151,12 @@ fn derive(project: &Project) -> Res<Vec<StepView>> {
                 home.insert(&w.id, id.clone());
             }
         }
-        out.push(StepView { id, members, auto: place_text(g, set)?, ..Default::default() });
+        let auto = match project.whole_deck(g[0].part) {
+            Some(d) if g[0].level == 0 => format!("「{}」1 {}を床に置く", d.name, d.material.unit),
+            Some(d) => format!("「{}」1 {}を{}に載せる", d.name, d.material.unit, quoted(&g[0].under)),
+            None => place_text(g, set)?,
+        };
+        out.push(StepView { id, members, auto, ..Default::default() });
     }
 
     // ── 包む：中身がそろった直後に入れる。内側の紙が先 ──
@@ -178,6 +191,26 @@ fn derive(project: &Project) -> Res<Vec<StepView>> {
         done.push((needs.clone(), names, w.id.clone()));
         home.insert(&w.id, w.id.clone());
         out.insert(at, StepView { id: w.id.clone(), members: vec![w.id.clone()], auto, needs, ..Default::default() });
+    }
+    // ── 締める・かぶせる：相手がそろい、包み終えた後。掛けた順に並べる ──
+    let mut last: Option<String> = None;
+    let owned: Vec<Part> = shown.iter().map(|p| (*p).clone()).collect();
+    for f in project.finishes.iter().filter(|f| !f.hidden) {
+        let on = f.pick(&owned);
+        if on.is_empty() { continue }
+        let mut needs: Vec<String> = vec![];
+        for p in &on {
+            if let Some(s) = home.get(p.id.as_str()) {
+                if !needs.contains(s) { needs.push(s.clone()) }
+            }
+        }
+        let mut at = out.iter().rposition(|s| needs.contains(&s.id)).map_or(out.len(), |i| i + 1);
+        while out.get(at).is_some_and(|s| done.iter().any(|d| d.2 == s.id)) { at += 1 }
+        if let Some(i) = last.as_ref().and_then(|l| out.iter().position(|s| s.id == *l)) { at = at.max(i + 1) }
+        let n: u32 = crate::finish::make(&project.parts, &project.wraps, f)?.pieces.iter().map(|p| p.count).sum();
+        let auto = if f.kind == "cover" { format!("「{}」をかぶせる", f.name) } else { format!("「{}」{n} {}で{}", f.name, f.material.unit, match f.way.as_str() { "girth" => "胴回りを締める", "bore" => "穴を通して締める", _ => "縦に締める" }) };
+        out.insert(at, StepView { id: f.id.clone(), members: vec![f.id.clone()], auto, needs, ..Default::default() });
+        last = Some(f.id.clone());
     }
     for e in &project.extras {
         out.push(StepView { id: e.id.clone(), members: vec![e.id.clone()], auto: format!("「{}」{} {}を付ける", e.name, e.count, e.material.unit), ..Default::default() });

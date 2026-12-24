@@ -1,6 +1,7 @@
 //! 使用資材の集計。図面・画像・Excel・画面の一覧は、すべてここの結果を使う。
 use crate::model::{fmt_mm, Material, Part, Project, Res, UserError, Wrap};
-use crate::shapes;
+use crate::deck::Deck;
+use crate::{finish, shapes};
 use crate::wrap::{self, WrapInfo};
 use serde::Serialize;
 
@@ -19,6 +20,7 @@ pub struct Line {
     pub parts: Vec<String>,
     pub extras: Vec<String>,
     pub wraps: Vec<String>,
+    pub finishes: Vec<String>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -32,7 +34,7 @@ pub struct Bom {
     pub paper_mass_kg: f64,
 }
 
-fn key(name: &str, size: &str, m: &Material) -> String {
+pub fn key(name: &str, size: &str, m: &Material) -> String {
     [name.trim(), size.trim(), m.code.trim(), m.unit.trim()].join("\u{1f}")
 }
 
@@ -40,6 +42,11 @@ fn key(name: &str, size: &str, m: &Material) -> String {
 pub fn part_key(p: &Part) -> Res<Option<String>> {
     let Some(m) = &p.material else { return Ok(None) };
     Ok(Some(key(&p.name, &shapes::pieces(p)?.1, m)))
+}
+
+/// 1 つの物として数える台・蓋の印
+pub fn deck_key(d: &Deck) -> String {
+    key(&d.name, &d.size_text(), &d.material)
 }
 
 /// 切り出す紙の寸法。足りなくならないよう 1 mm 単位に切り上げる（計算の誤差までは切り上げない）。
@@ -58,7 +65,7 @@ impl Bom {
     fn add(&mut self, key: String, name: &str, size: String, m: &Material, count: u32) -> &mut Line {
         let i = self.lines.iter().position(|l| l.key == key).unwrap_or_else(|| {
             let material = Material { note: String::new(), ..m.clone() };
-            self.lines.push(Line { key, name: name.trim().into(), size, material, count: 0, total: 0, parts: vec![], extras: vec![], wraps: vec![] });
+            self.lines.push(Line { key, name: name.trim().into(), size, material, count: 0, total: 0, parts: vec![], extras: vec![], wraps: vec![], finishes: vec![] });
             self.lines.len() - 1
         });
         let l = &mut self.lines[i];
@@ -79,7 +86,15 @@ pub fn list(project: &Project) -> Res<Bom> {
 /// 指定した部品・包紙・資材だけを数える
 pub fn of(project: &Project, pick: impl Fn(&str) -> bool) -> Res<Bom> {
     let mut out = Bom { quantity: project.quantity.max(1), ..Default::default() };
+    let mut decks: Vec<&str> = vec![];
     for p in project.parts.iter().filter(|p| pick(&p.id)) {
+        if let Some(d) = project.whole_deck(p) {
+            let first = !decks.contains(&d.id.as_str());
+            if first { decks.push(&d.id) }
+            out.add(deck_key(d), &d.name, d.size_text(), &d.material, first as u32).parts.push(p.id.clone());
+            out.hidden += (first && p.hidden) as usize;
+            continue;
+        }
         let Some(m) = &p.material else { continue };
         let (n, size) = shapes::pieces(p)?;
         out.add(key(&p.name, &size, m), &p.name, size, m, n).parts.push(p.id.clone());
@@ -102,6 +117,14 @@ pub fn of(project: &Project, pick: impl Fn(&str) -> bool) -> Res<Bom> {
         out.paper_area_m2 += info.area_m2;
         out.paper_mass_kg += info.mass_kg;
         out.hidden += w.hidden as usize;
+    }
+    for f in project.finishes.iter().filter(|f| pick(&f.id)) {
+        if f.pick(&project.parts).is_empty() { continue }
+        let made = finish::make(&project.parts, &project.wraps, f).map_err(|e| UserError::new(format!("「{}」を計算できません：{}", f.name, e.message)))?;
+        for p in &made.pieces {
+            out.add(finish::key(f, p), &f.name, p.size.clone(), &finish::material(f), p.count).finishes.push(f.id.clone());
+        }
+        out.hidden += f.hidden as usize;
     }
     for l in &mut out.lines {
         l.total = l.count.saturating_mul(out.quantity);

@@ -122,8 +122,9 @@ export function dropOnto(part: Part, others: Part[]): { gap: number; on: string 
     for (const { g } of under) for (const e of [g.min[k] + 1e-4, g.max[k] - 1e-4]) if (e > lo && e < hi) t.push(e);
     return t;
   };
-  const zs = ticks(2);
-  for (const x of ticks(0)) for (const z of zs) {
+  const probe = (xs: number[], zs: number[]): [number, number] | null => {
+    let hit: [number, number] | null = null;
+    for (const x of xs) for (const z of zs) {
     let low: number | null | undefined;
     for (const { id, g } of under) {
       if (x < g.min[0] || x > g.max[0] || z < g.min[2] || z > g.max[2]) continue;
@@ -131,8 +132,18 @@ export function dropOnto(part: Part, others: Part[]): { gap: number; on: string 
       if (top === null) continue;
       low ??= heightAt(me, x, z, false);
       if (low === null || low === undefined) break;
-      if (low - top < best.gap) best = { gap: low - top, on: id };
+      if (low - top < best.gap) { best = { gap: low - top, on: id }; hit = [x, z]; }
     }
+    }
+    return hit;
+  };
+  let near = probe(ticks(0), ticks(2));
+  // 斜めの面に丸い物が当たる所は目の間に来るので、見つけた所のまわりを細かく調べ直す
+  let step = [(me.max[0] - me.min[0]) / GRID, (me.max[2] - me.min[2]) / GRID];
+  for (let i = 0; near && i < 3; i++) {
+    const around = (c: number, s: number): number[] => [-3, -2, -1, 0, 1, 2, 3].map((k) => c + (k * s) / 4);
+    near = probe(around(near[0], step[0]), around(near[1], step[1])) ?? near;
+    step = [step[0] / 4, step[1] / 4];
   }
   return best;
 }

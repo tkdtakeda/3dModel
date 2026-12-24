@@ -9,7 +9,8 @@ pub type Contours = Vec<Vec<[f64; 2]>>;
 
 /// 2：使用資材（material・extras・quantity）を追加
 /// 3：作業手順（steps）を追加
-pub const FILE_VERSION: u32 = 3;
+/// 4：手作りの台・蓋（decks）と、バンド・ビニール（finishes）を追加
+pub const FILE_VERSION: u32 = 4;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -33,6 +34,12 @@ pub struct Project {
     /// 作業手順のうち、人が直したもの。直していなければ空で、3D から割り出す。
     #[serde(default)]
     pub steps: Vec<Step>,
+    /// 手作りの台・蓋の組み方。部品そのものは `parts` にあり、`group` でつながる。
+    #[serde(default)]
+    pub decks: Vec<crate::deck::Deck>,
+    /// バンドと、かぶせるビニール
+    #[serde(default)]
+    pub finishes: Vec<crate::finish::Finish>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -137,6 +144,13 @@ pub struct Part {
 
 fn no_rotation() -> [f64; 4] {
     [0.0, 0.0, 0.0, 1.0]
+}
+
+impl Project {
+    /// 1 つの物として数える、手作りの台・蓋
+    pub fn whole_deck(&self, p: &Part) -> Option<&crate::deck::Deck> {
+        self.decks.iter().find(|d| d.as_one && Some(&d.id) == p.group.as_ref())
+    }
 }
 
 impl Part {

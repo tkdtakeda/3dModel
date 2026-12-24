@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { latestOnly, UserError, backend } from '../core/backend';
 import { boundsOf, shapeOf, toGeometries, type Box } from '../core/geometry';
 import type { Store } from '../core/store';
-import type { MeshData, Part, Wrap, WrapInfo } from '../core/types';
+import type { Finish, FinishResult, MeshData, Part, Wrap, WrapInfo } from '../core/types';
 import { contents, related } from '../ops/wraptree';
 import type { Stage } from './scene';
 
@@ -202,6 +202,84 @@ export class WrapLayer {
       m.depthWrite = !through;
       c.castShadow = !through && c instanceof THREE.Mesh;
       m.needsUpdate = true;
+    }
+    this.stage.render();
+  }
+}
+
+type FinishState = { result: FinishResult | null; error: UserError | null };
+interface FinishArg { parts: Part[]; wraps: Wrap[]; finish: Finish }
+
+/** バンドとビニール。相手が動くと、最新の状態だけを計算して追いかける。 */
+export class FinishLayer {
+  private readonly items = new Map<string, { run: (a: FinishArg) => void; group: THREE.Group; key: unknown[] }>();
+  private readonly states = new Map<string, FinishState>();
+  private readonly watchers = new Set<() => void>();
+  constructor(private readonly stage: Stage, private readonly store: Store) {
+    store.on('project', () => this.sync());
+    store.on('view', () => this.look());
+  }
+  state(id: string): FinishState | undefined { return this.states.get(id); }
+  onResult(fn: () => void): void { this.watchers.add(fn); }
+
+  private sync(): void {
+    const { parts, wraps, finishes } = this.store.project;
+    const shown = parts.filter((p) => !p.hidden);
+    for (const f of finishes) {
+      const item = this.items.get(f.id) ?? this.make(f.id);
+      const key = [f, ...shown, ...wraps];
+      if (key.length === item.key.length && key.every((k, i) => k === item.key[i])) continue;
+      item.key = key;
+      item.run({ parts: shown, wraps, finish: f });
+    }
+    for (const [id, item] of this.items) if (!finishes.some((f) => f.id === id)) {
+      this.stage.scene.remove(item.group);
+      this.clear(item.group);
+      this.items.delete(id);
+      this.states.delete(id);
+    }
+    this.look();
+  }
+  private clear(g: THREE.Group): void {
+    for (const c of g.children as (THREE.Mesh | THREE.LineSegments)[]) { c.geometry.dispose(); (c.material as THREE.Material).dispose(); }
+    g.clear();
+  }
+  private make(id: string) {
+    const group = new THREE.Group();
+    this.stage.scene.add(group);
+    const done = (s: FinishState): void => { this.states.set(id, s); this.look(); this.watchers.forEach((f) => f()); };
+    const item = {
+      group, key: [] as unknown[],
+      run: latestOnly((a: FinishArg) => backend.core<FinishResult>('finish', a), (result, { finish }) => {
+        if (!this.items.has(id)) return;
+        this.clear(group);
+        const g = toGeometries(result.mesh);
+        const cover = finish.kind === 'cover';
+        const solid = new THREE.Mesh(g.solid, new THREE.MeshStandardMaterial({ color: finish.color, roughness: cover ? 0.15 : 0.6, side: THREE.DoubleSide, transparent: cover, opacity: cover ? 0.24 : 1, depthWrite: !cover }));
+        solid.castShadow = !cover;
+        // 透明な物は最後に描き、中の物がすべて透けて見えるようにする
+        if (cover) solid.renderOrder = 2;
+        group.add(solid, new THREE.LineSegments(g.edges, new THREE.LineBasicMaterial({ color: cover ? 0x5d93b5 : 0x7a5a10, transparent: cover, opacity: cover ? 0.7 : 1 })));
+        done({ result, error: null });
+      }, (error) => {
+        if (!this.items.has(id)) return;
+        // 掛けられない間は、前の姿を残さない
+        this.clear(group);
+        done({ result: null, error });
+      }),
+    };
+    this.items.set(id, item);
+    return item;
+  }
+  private look(): void {
+    const { focus } = this.store.view;
+    for (const [id, { group }] of this.items) {
+      const f = this.store.project.finishes.find((x) => x.id === id);
+      group.visible = !!f && !f.hidden && (!focus || focus.shown.has(id));
+      if (!f) continue;
+      const solid = group.children[0] as THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial> | undefined;
+      solid?.material.color.set(f.color);
+      if (focus && !focus.fresh.has(id)) solid?.material.color.lerp(PALE, 0.6);
     }
     this.stage.render();
   }

@@ -189,7 +189,7 @@ impl Numbers {
         let mut kinds: Vec<Kind> = vec![];
         for (i, b) in bodies.iter().enumerate() {
             match kinds.iter_mut().find(|k| k.key == b.key) {
-                Some(k) => k.count += 1,
+                Some(k) => k.count += b.counted as usize,
                 None => kinds.push(Kind { key: b.key.clone(), first: i, count: 1 }),
             }
         }

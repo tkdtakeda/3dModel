@@ -185,3 +185,11 @@ kbd { font: inherit; font-size: var(--fs-s); padding: 1px 7px; border: 1px solid
 .share .btn { flex: 1; }
 .steps { margin-top: var(--sp-3); }
 .steps .row-text > * { white-space: normal; }
+
+/* ── 手作りの台・バンド ── */
+.grid2 > .span { grid-column: 1 / -1; }
+.segment-field.bad .field-note, .span.bad .field-note { color: var(--color-error); }
+.actions.two { grid-template-columns: 1fr 1fr; }
+.deck-layers { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-1); margin-bottom: var(--sp-2); }
+.deck-layer { border: 1px solid var(--color-line); border-radius: var(--radius-s); }
+.deck-body { padding: var(--sp-2); border-top: 1px solid var(--color-line); }

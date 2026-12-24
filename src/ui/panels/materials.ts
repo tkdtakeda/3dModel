@@ -52,13 +52,14 @@ export function materialsPanel(c: Context): Panel {
   };
   const row = (l: BomLine): HTMLElement => {
     const go = l.parts.length ? () => c.store.select(l.parts.filter((id) => !store.project.parts.find((q) => q.id === id)?.hidden))
-      : l.wraps.length ? () => { c.actions.selectedWrap = l.wraps[0]; c.actions.openPanel('wrap'); } : null;
-    const from = l.parts.length ? '3D で選ぶ' : l.wraps.length ? '包紙の設定を開く' : '図に描かない資材';
+      : l.wraps.length ? () => { c.actions.selectedWrap = l.wraps[0]; c.actions.openPanel('wrap'); }
+      : l.finishes.length ? () => { c.actions.selectedFinish = l.finishes[0]; c.actions.openPanel('finish'); } : null;
+    const from = l.parts.length ? '3D で選ぶ' : l.wraps.length ? '包紙の設定を開く' : l.finishes.length ? 'バンド・ビニールの設定を開く' : '図に描かない資材';
     const on = l.parts.length > 0 && l.parts.some((id) => store.selection.has(id));
     const many = (bom?.quantity ?? 1) > 1;
     return h('div', { class: `row material ${on ? 'on' : ''}` },
       h(go ? 'button' : 'div', { ...(go ? { type: 'button', onclick: go } : {}), class: 'row-main', title: from },
-        h('span', { class: 'dot', style: '--c:#a7c4de' }, icon(l.parts.length ? 'fa-cube' : l.wraps.length ? 'fa-gift' : 'fa-pen')),
+        h('span', { class: 'dot', style: '--c:#a7c4de' }, icon(l.parts.length ? 'fa-cube' : l.wraps.length ? 'fa-gift' : l.finishes.length ? 'fa-link' : 'fa-pen')),
         h('span', { class: 'row-text' }, h('b', { title: l.name }, l.name), l.size ? h('small', {}, l.size) : null, l.code ? h('small', {}, `品番 ${l.code}`) : null, l.note ? h('small', {}, l.note) : null),
         h('span', { class: 'amount' }, h('b', {}, l.count.toLocaleString()), ` ${l.unit}`, many ? h('small', {}, `計 ${l.total.toLocaleString()}`) : null)),
       l.extras.length ? step(l) : null);

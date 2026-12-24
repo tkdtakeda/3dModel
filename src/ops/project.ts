@@ -3,6 +3,7 @@ import { boundsOf } from '../core/geometry';
 import { newId, type Part, type Project, type Reveal, type Wrap } from '../core/types';
 import { material } from './materials';
 import { settle } from './parts';
+import { finishTargets, pruneFinishes } from './finishes';
 import { coverings, prune, siblings } from './wraptree';
 
 export const PLAIN: Reveal = { mode: 'none', amount: 0.5, corner: 'front-right', faces: {} };
@@ -52,7 +53,7 @@ export function removeWrap(p: Project, id: string): Project {
 }
 
 export const sampleCount = (p: Project): number =>
-  p.parts.filter((q) => q.sample).length + p.wraps.filter((w) => w.sample).length + p.measures.filter((m) => m.sample).length + p.extras.filter((e) => e.sample).length + p.steps.filter((s) => s.sample).length;
+  p.parts.filter((q) => q.sample).length + p.wraps.filter((w) => w.sample).length + p.measures.filter((m) => m.sample).length + p.extras.filter((e) => e.sample).length + p.steps.filter((s) => s.sample).length + p.finishes.filter((f) => f.sample).length;
 
 /** サンプルだけを消す。自分で作った部品の下にあったときも、部品はその場に残す。 */
 export function clearSamples(p: Project): Project {
@@ -60,7 +61,7 @@ export function clearSamples(p: Project): Project {
   const extras = p.extras.filter((e) => !e.sample);
   const own = extras.length > 0 || p.parts.some((q) => !q.sample);
   return {
-    ...p, extras, quantity: own ? p.quantity : 1, steps: p.steps.filter((s) => !s.sample),
+    ...p, extras, quantity: own ? p.quantity : 1, steps: p.steps.filter((s) => !s.sample), decks: p.decks.filter((d) => !d.sample), finishes: pruneFinishes(p.finishes.filter((f) => !f.sample), gone),
     parts: p.parts.filter((q) => !q.sample).map((q) => (q.restsOn && gone.has(q.restsOn) ? { ...q, restsOn: null } : q)),
     wraps: prune(p.wraps, new Set([...gone, ...p.wraps.filter((w) => w.sample).map((w) => w.id)])),
     measures: p.measures.filter((m) => !m.sample),
@@ -72,7 +73,7 @@ export function mergeSample(p: Project, sample: Project): Project {
   const mine = clearSamples(p);
   const a = boundsOf(mine.parts), b = boundsOf(sample.parts);
   const dx = a && b ? Math.round(a.max[0] + 300 - b.min[0]) : 0;
-  const ids = new Map([...sample.parts, ...sample.wraps, ...sample.extras, ...sample.steps].map((q) => [q.id, newId()]));
+  const ids = new Map([...sample.parts, ...sample.wraps, ...sample.extras, ...sample.steps, ...sample.finishes].map((q) => [q.id, newId()]));
   const groups = new Map(sample.parts.filter((q) => q.group).map((q) => [q.group, newId()]));
   return {
     ...mine,
@@ -80,6 +81,9 @@ export function mergeSample(p: Project, sample: Project): Project {
     quantity: mine.parts.length || mine.extras.length ? mine.quantity : sample.quantity,
     extras: [...mine.extras, ...sample.extras.map((e) => ({ ...e, id: ids.get(e.id)! }))],
     steps: [...mine.steps, ...sample.steps.map((s) => ({ ...s, id: ids.get(s.id)!, members: s.members.map((m) => ids.get(m)!) }))],
+    decks: [...mine.decks, ...sample.decks.map((d) => ({ ...d, id: groups.get(d.id)! }))],
+    // 自分の部品にまで掛からないよう、「全部」は、サンプルの部品だけを指すように直す
+    finishes: [...mine.finishes, ...sample.finishes.map((f) => ({ ...f, id: ids.get(f.id)!, ...(mine.parts.length ? { scope: 'pick' as const, targets: finishTargets(sample, f).map((q) => ids.get(q.id)!) } : { targets: f.targets.map((t) => ids.get(t)!) }) }))],
     parts: [...mine.parts, ...sample.parts.map((q) => ({
       ...q, id: ids.get(q.id)!, group: groups.get(q.group) ?? null, restsOn: q.restsOn ? ids.get(q.restsOn) ?? null : null, pos: [q.pos[0] + dx, q.pos[1], q.pos[2]] as Part['pos'],
     }))],

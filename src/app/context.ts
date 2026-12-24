@@ -4,13 +4,13 @@ import type { Catalog } from '../core/types';
 import type { Toasts } from '../ui/toast';
 import type { Annotations } from '../view3d/annotations';
 import type { Interaction } from '../view3d/interaction';
-import type { WrapLayer } from '../view3d/layers';
+import type { FinishLayer, WrapLayer } from '../view3d/layers';
 import type { Stage } from '../view3d/scene';
 import type { Actions } from './actions';
 import type { Library } from './library';
 
 export interface Context {
-  store: Store; catalog: Catalog; stage: Stage; notes: Annotations; wraps: WrapLayer;
+  store: Store; catalog: Catalog; stage: Stage; notes: Annotations; wraps: WrapLayer; finishes: FinishLayer;
   interaction: Interaction; toasts: Toasts; library: Library; actions: Actions;
 }
 

@@ -34,8 +34,8 @@ export class Library {
   async merge(drafts: Draft[]): Promise<{ added: number; updated: number }> {
     const items = [...this.items];
     let updated = 0;
-    for (const { name, size = '', code = '', unit = '個', note = '', shape = null } of drafts) {
-      const d: Draft = { name, size, code, unit, note, shape };
+    for (const { name, size = '', code = '', unit = '個', note = '', shape = null, set = null } of drafts) {
+      const d: Draft = { name, size, code, unit, note, shape, set };
       const i = items.findIndex((x) => same(x, d));
       if (i < 0) items.push({ ...d, id: newId() });
       else { items[i] = { ...d, id: items[i].id }; updated++; }

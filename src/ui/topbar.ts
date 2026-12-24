@@ -4,6 +4,7 @@ import type { Mode } from '../core/store';
 import type { DrawingView } from '../drawing/view';
 import type { TraceView } from '../trace/view';
 import { h, icon, setEnabled } from './dom';
+import { countThings } from '../ops/decks';
 import { menuButton } from './menu';
 
 interface Cta { label: string; icon: string; reason: string | null; run: () => void }
@@ -25,8 +26,9 @@ export function topbar(c: Context, trace: TraceView, drawing: DrawingView): { el
     const n = store.project.parts.length;
     if (store.mode === 'drawing') return { label: 'PDF で保存', icon: 'fa-file-pdf', reason: n ? null : '先に部品を置いてください', run: () => void drawing.save('pdf') };
     if (!n) return { label: '部品を置く', icon: 'fa-plus', reason: null, run: () => actions.openPanel('shelf') };
-    const count = actions.targets.ids.length;
-    if (!store.project.wraps.length) return { label: `${count} 個を包む`, icon: 'fa-gift', reason: count ? null : '部品がすべて非表示です', run: () => void actions.wrap() };
+    const count = countThings(store.project, actions.targets.ids);
+    // バンドやビニールで仕上げたものは、紙で包まないこともあるので先へ進める
+    if (!store.project.wraps.length && !store.project.finishes.length) return { label: `${count} 個を包む`, icon: 'fa-gift', reason: count ? null : '部品がすべて非表示です', run: () => void actions.wrap() };
     if (actions.loosepacks) return { label: '全体を包む', icon: 'fa-gift', reason: null, run: () => { store.select([]); void actions.wrap(); } };
     return { label: '図面にする', icon: 'fa-compass-drafting', reason: null, run: () => store.setMode('drawing') };
   };

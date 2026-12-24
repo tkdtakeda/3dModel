@@ -9,7 +9,7 @@ mod tables;
 
 use crate::mesh::Mesh;
 use crate::model::{Project, Res, UserError};
-use crate::{bom, guide, shapes, wrap};
+use crate::{bom, finish, guide, shapes, wrap};
 use serde::{Deserialize, Serialize};
 pub use sheet::Drawing;
 
@@ -42,6 +42,8 @@ pub struct Body {
     pub mesh: Mesh,
     /// 立体図だけで使う、中身を見せた紙
     pub opened: Option<wrap::Paper>,
+    /// 個数に数えるか（1 つの物として数える台は、最初の材だけを数える）
+    pub counted: bool,
     /// 部品番号ごとの部品。包紙は None。
     pub part: Option<usize>,
 }
@@ -73,6 +75,9 @@ pub fn make(project: &Project, opt: &Options) -> Res<Document> {
     tables::page_numbers(&mut pages);
     let mut warnings: Vec<String> = pages.iter_mut().flat_map(|p| std::mem::take(&mut p.warnings)).collect();
     let hidden = project.parts.iter().filter(|p| p.hidden).count() + project.wraps.iter().filter(|w| w.hidden).count();
+    if opt.style != "steps" && opt.style != "picture" && project.finishes.iter().any(|f| !f.hidden && f.kind == "cover") {
+        warnings.push("透明なビニールは、中が隠れるため寸法図には描いていません。3D 画像と手順書には写ります".into());
+    }
     if opt.style == "steps" && hidden > 0 {
         warnings.push(format!("隠しているもの {hidden} 個は手順に入りません。「一覧」で見えるようにすると入ります"));
     }
@@ -82,12 +87,14 @@ pub fn make(project: &Project, opt: &Options) -> Res<Document> {
 fn bodies(project: &Project, opt: &Options) -> Res<Vec<Body>> {
     let mut out = vec![];
     for (i, p) in project.parts.iter().enumerate().filter(|(_, p)| !p.hidden) {
-        let size = shapes::size_text(p)?;
-        let material = bom::part_key(p)?;
+        let deck = project.whole_deck(p);
+        let size = deck.map_or_else(|| shapes::size_text(p), |d| Ok(d.size_text()))?;
+        let material = deck.map_or_else(|| bom::part_key(p), |d| Ok(Some(bom::deck_key(d))))?;
         out.push(Body {
             material: material.is_some(),
             key: material.unwrap_or_else(|| format!("{}|{}|{}", p.kind, p.name, size)),
-            name: p.name.clone(),
+            counted: deck.is_none_or(|d| !out.iter().any(|b: &Body| b.key == bom::deck_key(d) && b.part.is_some_and(|j| project.parts[j].group == p.group))),
+            name: deck.map_or(&p.name, |d| &d.name).clone(),
             size,
             mesh: shapes::part_mesh(p)?,
             opened: None,
@@ -110,7 +117,15 @@ fn bodies(project: &Project, opt: &Options) -> Res<Vec<Body>> {
             };
             let opened = (opt.reveal && w.reveal.mode != "none" && !r.info.reveal_blocked).then_some(r.paper);
             let size = format!("紙の厚み {}", shapes::thin(w.thickness));
-            out.push(Body { key, material: true, name: w.name.clone(), size, mesh: r.plain, opened, part: None });
+            out.push(Body { key, material: true, name: w.name.clone(), size, mesh: r.plain, opened, part: None, counted: true });
+        }
+    }
+    // 透明なビニールは、線で描くと中が隠れるので図には描かず、一覧にだけ載せる
+    let visible: Vec<_> = project.parts.iter().filter(|p| !p.hidden).cloned().collect();
+    for f in project.finishes.iter().filter(|f| !f.hidden && f.kind == "band") {
+        if f.pick(&visible).is_empty() { continue }
+        for p in finish::make(&visible, &project.wraps, f)?.pieces {
+            out.push(Body { key: finish::key(f, &p), material: true, name: f.name.clone(), size: p.size, mesh: p.mesh, opened: None, part: None, counted: true });
         }
     }
     Ok(out)

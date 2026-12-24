@@ -1,6 +1,9 @@
 //! 画面からの唯一の入口。命令の名前と JSON を受け取り、JSON を返す。
 use crate::model::{Contours, Params, Part, Project, Res, UserError, Wrap};
-use crate::{bom, drawing, excel, guide, outline, samples, shapes, wrap};
+use crate::deck::Deck;
+use crate::finish::{self, Finish};
+use crate::mesh::Mesh;
+use crate::{bom, deck, drawing, excel, guide, outline, samples, shapes, wrap};
 use base64::Engine;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -35,6 +38,22 @@ struct LibraryArg {
     name: String,
     #[serde(default)]
     shape: Option<MeshArg>,
+    /// いくつかの部品のまとまり
+    #[serde(default)]
+    set: Option<SetArg>,
+}
+#[derive(Deserialize)]
+struct FinishArg {
+    parts: Vec<Part>,
+    #[serde(default)]
+    wraps: Vec<Wrap>,
+    finish: Finish,
+}
+#[derive(Deserialize)]
+struct SetArg {
+    parts: Vec<Part>,
+    #[serde(default)]
+    deck: Option<Deck>,
 }
 #[derive(Deserialize)]
 struct ExcelArg {
@@ -52,7 +71,7 @@ fn catalog() -> Res<Value> {
         .iter()
         .map(|s| json!({ "kind": s.kind(), "label": s.label(), "icon": s.icon(), "params": s.params() }))
         .collect();
-    Ok(json!({ "kinds": kinds, "presets": shapes::presets(), "samples": samples::list() }))
+    Ok(json!({ "kinds": kinds, "presets": shapes::presets(), "samples": samples::list(), "decks": deck::presets(), "finishes": [finish::plain("", "バンド", "band"), finish::plain("", "透明ビニール", "cover")] }))
 }
 
 /// 前の版のファイルを今の形にそろえる。版 1 では、敷くもの（パレット・角材）に資材の印がなかった。
@@ -81,6 +100,15 @@ pub fn dispatch(cmd: &str, payload: Value) -> Res<Value> {
                 // 中身を見せているときの、閉じた姿（作業手順で使う）
                 "closed": if a.wrap.reveal.mode == "none" { Value::Null } else { ret(r.plain.to_out())? } }))
         }
+        "deck" => ret(arg::<Deck>(payload)?.build()?),
+        "finish" => {
+            let a: FinishArg = arg(payload)?;
+            let r = finish::make(&a.parts, &a.wraps, &a.finish)?;
+            let pieces: Vec<Value> = r.pieces.iter().map(|p| json!({ "size": p.size, "count": p.count })).collect();
+            let mut mesh = Mesh::default();
+            for p in r.pieces { mesh.append(p.mesh) }
+            Ok(json!({ "mesh": ret(mesh.to_out())?, "pieces": pieces, "notes": r.notes, "warnings": r.warnings, "room": r.room, "places": r.places }))
+        }
         "drawing" => {
             let a: DrawingArg = arg(payload)?;
             ret(drawing::make(&a.project, &a.options)?)
@@ -96,6 +124,12 @@ pub fn dispatch(cmd: &str, payload: Value) -> Res<Value> {
                 }
                 if let Some(s) = i.shape {
                     shapes::resolve(&s.kind, &s.params, &s.contours).map_err(|e| UserError::new(format!("「{}」の形が正しくありません：{}", i.name, e.message)))?;
+                }
+                if let Some(s) = i.set {
+                    let bad = |e: UserError| UserError::new(format!("「{}」の形が正しくありません：{}", i.name, e.message));
+                    if s.parts.is_empty() { return Err(bad(UserError::new("部品が入っていません"))) }
+                    for p in &s.parts { shapes::part_mesh(p).map_err(bad)?; }
+                    if let Some(d) = s.deck { d.build().map_err(bad)?; }
                 }
             }
             ret(items)

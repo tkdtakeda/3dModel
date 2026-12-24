@@ -5,6 +5,8 @@
 pub mod api;
 pub mod bom;
 pub mod excel;
+pub mod deck;
+pub mod finish;
 pub mod guide;
 pub mod drawing;
 pub mod mesh;
