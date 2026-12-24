@@ -10,13 +10,18 @@ export function pruneFinishes(list: Finish[], gone: ReadonlySet<string>): Finish
   return list.map((f) => (f.targets.some((t) => gone.has(t)) ? { ...f, targets: f.targets.filter((t) => !gone.has(t)) } : f))
     .filter((f) => f.scope !== 'pick' || f.targets.length);
 }
+/** 上から見て 90° 回っていれば 1 に近い値 */
+const q90 = (q: Part): number => 2 * (q.rot[1] * q.rot[3] + q.rot[0] * q.rot[2]);
 export function newFinish(p: Project, model: Finish, selection: ReadonlySet<string>, load: { size: number }): Finish {
   const taken = (n: string): boolean => p.finishes.some((f) => f.name === n);
   let name = model.name;
   for (let i = 2; taken(name); i++) name = `${model.name} ${i}`;
   const picked = [...selection];
+  // 溝つきの枕木があれば、溝と同じ向きに回す
+  const legs = p.parts.filter((q) => (!picked.length || selection.has(q.id)) && q.kind === 'board' && q.params.groove > 0);
+  const dir = !legs.length ? model.dir : Math.abs(q90(legs[0])) > 0.5 ? 'z' : 'x';
   return {
-    ...model, id: newId(), name, scope: picked.length ? 'pick' : 'all', targets: picked,
+    ...model, id: newId(), name, scope: picked.length ? 'pick' : 'all', targets: picked, dir,
     margin: Math.max(10, Math.round(load.size / 4 / 10) * 10),
   };
 }

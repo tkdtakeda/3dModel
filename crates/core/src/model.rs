@@ -10,7 +10,8 @@ pub type Contours = Vec<Vec<[f64; 2]>>;
 /// 2：使用資材（material・extras・quantity）を追加
 /// 3：作業手順（steps）を追加
 /// 4：手作りの台・蓋（decks）と、バンド・ビニール（finishes）を追加
-pub const FILE_VERSION: u32 = 4;
+/// 5：枕木の溝と、材 1 本ずつの幅を追加
+pub const FILE_VERSION: u32 = 5;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

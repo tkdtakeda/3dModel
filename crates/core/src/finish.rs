@@ -29,6 +29,9 @@ pub struct Finish {
     /// 1 本ずつ決めた位置（端からの距離）。本数と合わなければ均等に並べる。
     #[serde(default)]
     pub places: Vec<f64>,
+    /// 縦に一周するとき、枕木の溝に合わせる
+    #[serde(default = "yes")]
+    pub groove: bool,
     /// 積んだ物を 1 個ずつ締める
     pub each: bool,
     /// 穴を通す 1 本目の角度
@@ -52,6 +55,10 @@ pub struct Finish {
     pub material: Material,
 }
 
+fn yes() -> bool {
+    true
+}
+
 /// 同じ寸法のものをまとめた 1 種類
 pub struct Piece {
     pub size: String,
@@ -67,6 +74,10 @@ pub struct Finished {
     pub room: f64,
     /// 均等に並べたときの位置
     pub places: Vec<f64>,
+    /// バンドを通せる溝の数
+    pub grooves: usize,
+    /// 張れない所を直す方法："lid"（台と同じ大きさの蓋を当てる）
+    pub fix: &'static str,
 }
 
 impl Finish {
@@ -106,18 +117,24 @@ impl Finish {
     }
 }
 
-/// 平面 z = `at` での切り口の点
+/// 平面 z = `at` での切り口。2 点ずつで 1 本の線になる。
 fn slice(meshes: &[Mesh], at: f64) -> Vec<DVec2> {
     let mut out = vec![];
     for m in meshes {
         for t in &m.tri {
             let v = t.map(|i| m.pos[i as usize]);
+            let mut ends: Vec<DVec2> = vec![];
             for k in 0..3 {
                 let (a, b) = (v[k], v[(k + 1) % 3]);
                 if (a.z - at) * (b.z - at) <= 0. && a.z != b.z {
-                    out.push(a.lerp(b, (at - a.z) / (b.z - a.z)).truncate());
+                    // 端数の違いで外周の角が落ちないよう、100 万分の 1 mm にそろえる
+                    let p = a.lerp(b, (at - a.z) / (b.z - a.z)).truncate();
+                    let p = (p * 1e6).round() / 1e6;
+                    if !ends.contains(&p) { ends.push(p) }
                 }
             }
+            // 頂点をちょうど通るときは 1 点になる。隣の三角形が同じ点を出すので省ける
+            if ends.len() == 2 { out.extend(ends) }
         }
     }
     out
@@ -146,6 +163,139 @@ impl Bands<'_> {
             None => self.out.push((length, 1, m)),
         }
     }
+}
+
+// ── 縦に一周するバンドが張れる所 ──
+#[derive(Clone, Copy, PartialEq)]
+enum Fault {
+    /// 荷と台の幅が違い、空中を斜めに走る
+    Air,
+    /// 斜めの辺・丸い胴の端寄りに掛かり、横へ滑る
+    Slip,
+}
+/// 縦横からの傾きが、これより小さければ「まっすぐ」とみなす
+const STRAIGHT: f64 = 0.02;
+/// 掛かる面の傾きの限度。バンドと荷の摩擦で止まる目安（約 11°）。
+const GRIP: f64 = 0.2;
+
+/// 位置 `at` に掛けた 1 本の道筋と、張れない理由
+fn strand(meshes: &[Mesh], lo: f64, hi: f64, at: f64, width: f64) -> (Vec<DVec2>, Option<Fault>) {
+    let edge = width / 2.;
+    let cuts = [-edge, 0., edge].map(|d| slice(meshes, (at + d).clamp(lo + 1e-3, hi - 1e-3)));
+    let path = hull(cuts.concat());
+    if path.len() < 3 { return (path, None) }
+    // 幅の両側で端の位置が違う＝斜めの面に掛かっている
+    let ends = |c: &[DVec2]| c.iter().fold((DVec2::INFINITY, DVec2::NEG_INFINITY), |a, p| (a.0.min(*p), a.1.max(*p)));
+    let (a, b) = (ends(&cuts[0]), ends(&cuts[2]));
+    if (a.0 - b.0).abs().max((a.1 - b.1).abs()).max_element() > width * GRIP { return (path, Some(Fault::Slip)) }
+    let on_face = |p: DVec2| cuts.iter().any(|c| c.chunks_exact(2).any(|s| {
+        let d = s[1] - s[0];
+        let t = if d.length_squared() > 0. { ((p - s[0]).dot(d) / d.length_squared()).clamp(0., 1.) } else { 0. };
+        s[0].lerp(s[1], t).distance(p) < 1.
+    }));
+    let air = (0..path.len()).any(|i| {
+        let (p, q) = (path[i], path[(i + 1) % path.len()]);
+        let d = (q - p).abs();
+        d.min_element() > 1. && d.min_element() > d.max_element() * STRAIGHT && !on_face((p + q) / 2.)
+    });
+    (path, air.then_some(Fault::Air))
+}
+
+/// `axis` に直角に回すバンドが通る、枕木の溝の位置。狭くて通せない溝の数も返す。
+fn grooves(f: &Finish, parts: &[&Part], axis: Axis) -> (Vec<f64>, usize) {
+    let (mut out, mut narrow) = (vec![], 0);
+    for p in parts.iter().filter(|p| p.kind == "board") {
+        let width = p.params.get("groove").copied().unwrap_or(0.);
+        let along = p.quat() * DVec3::X;
+        // 溝が下を向き、バンドと同じ向きに走っているものだけ
+        if width <= 0. || (p.quat() * DVec3::Y).y < 0.999 || along.dot(axis.dir()).abs() > 1e-3 || along.y.abs() > 1e-3 { continue }
+        if width < f.width { narrow += 1; continue }
+        out.push(axis.to_local(DVec3::from_array(p.pos)).z);
+    }
+    out.sort_by(f64::total_cmp);
+    out.dedup_by(|a, b| (*a - *b).abs() < 1.);
+    (out, narrow)
+}
+
+fn over(f: &Finish, parts: &[&Part], axis: Axis, b: &mut Bands, done: &mut Finished) -> Res<()> {
+    let meshes = local(parts, axis)?;
+    let (lo, hi) = extent(&meshes);
+    let (lo, hi) = (lo.z, hi.z);
+    let n = f.count as usize;
+    let way = if axis == Axis::Z { "左右" } else { "前後" };
+    let test = |t: f64| strand(&meshes, lo, hi, t, f.width);
+    let own = f.places.len() == n;
+    let (holes, narrow) = grooves(f, parts, axis);
+    done.grooves = done.grooves.max(holes.len());
+    if narrow > 0 && f.groove { done.warnings.push(format!("{narrow} 本の枕木は、溝の幅がバンドの幅（{}）より狭いため通せません", fmt_mm(f.width))) }
+    let mid = (lo + hi) / 2.;
+    // 荷があるなら、荷に掛からない位置（パレットの縁だけ）は締めても意味がない
+    let load: Vec<&Part> = parts.iter().copied().filter(|p| p.material.is_none()).collect();
+    let (from, to) = if load.is_empty() { (lo, hi) } else { let e = extent(&local(&load, axis)?); (e.0.z, e.1.z) };
+    let holds = |t: f64| t >= from && t <= to;
+    let fits = |t: &f64| holds(*t) && *t >= lo + f.width / 2. - 1e-6 && *t <= hi - f.width / 2. + 1e-6 && matches!(test(*t), (p, None) if p.len() > 2);
+
+    let spots: Vec<f64> = if own {
+        // 人が決めた位置はそのまま使い、張れないものは知らせる
+        let v = f.spots(lo, hi)?;
+        for (i, t) in v.iter().enumerate() {
+            match test(*t).1 {
+                Some(Fault::Air) => { done.fix = "lid"; done.warnings.push(format!("{} 本目は、空中を斜めに走るため張れません", i + 1)) }
+                Some(Fault::Slip) => done.warnings.push(format!("{} 本目は、斜めの面に掛かるため横へ滑ります", i + 1)),
+                None if !holds(*t) => done.warnings.push(format!("{} 本目は、荷に掛かっていません", i + 1)),
+                None => {}
+            }
+        }
+        v
+    } else if f.groove && !holes.is_empty() {
+        let good: Vec<f64> = holes.iter().copied().filter(fits).collect();
+        if !good.is_empty() && good.len() < n {
+            done.warnings.push(format!("{way}に回せるのは {} 本までです。まっすぐ張れる溝が {} 本分しかありません", good.len(), good.len()));
+        }
+        // 離れた溝から左右対称に使う。1 本なら中央に近い溝。
+        let k = good.len().min(n);
+        match k {
+            0 => vec![],
+            1 => good.iter().copied().min_by(|a, c| (a - mid).abs().total_cmp(&(c - mid).abs())).into_iter().collect(),
+            _ => (0..k).map(|i| good[((good.len() - 1) as f64 * i as f64 / (k - 1) as f64).round() as usize]).collect(),
+        }
+    } else {
+        let wanted = f.spots(lo, hi)?;
+        if wanted.iter().all(fits) { wanted } else {
+            // 張れる所を調べ、近い所へ寄せる
+            let steps = ((hi - lo) / 20.).clamp(10., 60.) as i32;
+            let room = (hi - lo) / 2. - f.width / 2.;
+            let good: Vec<f64> = (-steps..=steps).map(|i| mid + room * i as f64 / steps as f64).filter(fits).collect();
+            let near = |t: f64| good.iter().copied().min_by(|a, c| (a - t).abs().total_cmp(&(c - t).abs()));
+            let (a, z) = (near(wanted[0]), near(wanted[n - 1]));
+            let mut v: Vec<f64> = match (a, z) {
+                (Some(a), Some(z)) if n > 1 => (0..n).filter_map(|i| near(a + (z - a) * i as f64 / (n - 1) as f64)).collect(),
+                (Some(a), _) => vec![a],
+                _ => vec![],
+            };
+            v.dedup_by(|a, c| (*a - *c).abs() < f.width + 5.);
+            if !v.is_empty() && v.len() < n { done.warnings.push(format!("{way}に回せるのは {} 本までです。まっすぐ張れる所が足りません", v.len())) }
+            else if !v.is_empty() { done.notes.push(format!("{way}に回すバンドは、斜めにならない所まで寄せました。")) }
+            v
+        }
+    };
+    if spots.is_empty() {
+        // 溝が使えないときは、溝の所で何が起きているかを理由にする
+        let probe = holes.iter().copied().min_by(|a, c| (a - mid).abs().total_cmp(&(c - mid).abs())).unwrap_or(mid);
+        if test(probe).1 == Some(Fault::Slip) {
+            done.warnings.push(format!("{way}に回すバンドは、斜めの面に掛かって横へ滑るため、掛けていません"));
+        } else {
+            done.fix = "lid";
+            done.warnings.push(format!("{way}に回すバンドは、荷と台の幅が違って斜めになり、張れないため掛けていません。台と同じ大きさの蓋を当てると掛けられます"));
+        }
+        return Ok(());
+    }
+    (done.room, done.places) = (hi - lo, spots.iter().map(|v| v - lo).collect());
+    for at in spots {
+        let (path, _) = test(at);
+        if path.len() > 2 { b.add(path, |v| axis.to_world(DVec3::new(v.x, v.y, v.z + at))) }
+    }
+    Ok(())
 }
 
 fn local(parts: &[&Part], axis: Axis) -> Res<Vec<Mesh>> {
@@ -204,8 +354,12 @@ fn bands(f: &Finish, parts: &[&Part], skin: f64) -> Res<Finished> {
             }
         }
         _ => {
-            if f.dir != "z" { loops(&mut b, parts, Axis::Z)? }
-            if f.dir != "x" { loops(&mut b, parts, Axis::X)? }
+            let runs: &[Axis] = match f.dir.as_str() { "x" => &[Axis::Z], "z" => &[Axis::X], _ => &[Axis::Z, Axis::X] };
+            for axis in runs { over(f, parts, *axis, &mut b, &mut done)? }
+            if b.out.is_empty() { return Ok(done) }
+            if done.grooves == 0 && f.groove && f.places.len() != f.count as usize && runs.len() == 1 && !grooves(f, parts, if runs[0] == Axis::Z { Axis::X } else { Axis::Z }).0.is_empty() {
+                done.warnings.push(format!("枕木の溝は{}向きです。この向きでは溝に通らず、ずれ止めが効きません", if runs[0] == Axis::Z { "前後" } else { "左右" }));
+            }
         }
     }
     if missed > 0 { done.warnings.push(format!("{missed} 本は、荷のない位置に当たるため掛けていません")) }
@@ -273,7 +427,7 @@ pub fn plain(id: &str, name: &str, kind: &str) -> Finish {
     let band = kind == "band";
     Finish {
         id: id.into(), name: name.into(), kind: kind.into(), scope: "all".into(), targets: vec![], way: "over".into(), dir: "x".into(), count: 2, margin: 200., places: vec![],
-        each: true, angle: 0., width: 15.5, thickness: if band { 0.6 } else { 0.05 }, overlap: 100., ease: 20., hem: "load".into(), hem_at: 0.,
+        groove: true, each: true, angle: 0., width: 15.5, thickness: if band { 0.6 } else { 0.05 }, overlap: 100., ease: 20., hem: "load".into(), hem_at: 0.,
         color: if band { "#e8b730" } else { "#bfe0f2" }.into(), hidden: false, sample: false, material: Material::unit(if band { "本" } else { "枚" }),
     }
 }
@@ -330,8 +484,41 @@ mod tests {
         assert!(d.pieces[0].size.starts_with("1000×1000×600"), "{}", d.pieces[0].size);
         f.hem = "floor".into();
         assert!(make(&p.parts, &[], &f).unwrap().pieces[0].size.starts_with("1100×1100×744"));
-        for d in [make(&p.parts, &[], &f).unwrap(), make(&p.parts, &[], &plain("b", "バンド", "band")).unwrap()] {
-            assert!(d.pieces.iter().all(|q| q.mesh.volume() > 0.));
+        assert!(make(&p.parts, &[], &f).unwrap().pieces.iter().all(|q| q.mesh.volume() > 0.));
+    }
+
+    #[test]
+    fn upright_bands_stay_where_they_can_be_tightened() {
+        let coil = part("c", "コイル", "tube", &[("outer", 1000.), ("inner", 500.), ("height", 600.)], [0., 410., 0.]);
+        let deck = &crate::deck::presets()[0].deck;
+        let mut parts = deck.build().unwrap();
+        parts.push(coil.clone());
+        let mut f = Finish { dir: "z".into(), ..plain("f", "バンド", "band") };
+        // 台のほうが広い：空中で斜めになるので掛けない（荷のない縁に逃がすこともしない）
+        assert!(make(&parts, &[], &Finish { dir: "x".into(), margin: 10., ..f.clone() }).unwrap().pieces.is_empty());
+        let d = make(&parts, &[], &f).unwrap();
+        assert!(d.pieces.is_empty() && d.fix == "lid", "{:?}", d.warnings);
+        // 同じ大きさの蓋を当てると、斜めの辺を避けて、内側 2 本の溝に通る
+        let lid = part("l", "蓋", "lid", &[("form", 1.), ("width", 1100.), ("depth", 1100.), ("corner", 320.), ("thickness", 10.)], [0., 715., 0.]);
+        parts.push(lid);
+        let d = make(&parts, &[], &f).unwrap();
+        assert_eq!(d.grooves, 4);
+        assert!(d.warnings.is_empty(), "{:?}", d.warnings);
+        assert!((d.places[0] - (550. - 505. / 3.)).abs() < 0.01 && (d.places[1] - (550. + 505. / 3.)).abs() < 0.01, "{:?}", d.places);
+        // 奥行 1100、溝の底（10）から蓋の上（720）まで
+        assert_eq!(length(&d, 0), (1100. + 710.) * 2. + 100.);
+        for m in d.pieces.iter().map(|p| &p.mesh) {
+            assert!(m.pos.iter().all(|v| v.y > 0.), "バンドは床に触れず、溝の中に収まる");
         }
+        f.count = 4;
+        let d = make(&parts, &[], &f).unwrap();
+        assert!(d.pieces.iter().map(|p| p.count).sum::<u32>() == 2 && d.warnings.len() == 1);
+        // 左右向きには溝がない
+        let d = make(&parts, &[], &Finish { dir: "x".into(), count: 2, ..f }).unwrap();
+        assert!(d.places.iter().all(|t| (t - 550.).abs() <= 230.), "八角の斜めの辺に掛けない: {:?}", d.places);
+        assert!(d.warnings.iter().any(|w| w.contains("前後向き")));
+        // 丸いコイルだけのときは、端寄りを避ける
+        let d = make(&[coil], &[], &Finish { margin: 100., ..plain("f", "バンド", "band") }).unwrap();
+        assert!(d.places.iter().all(|t| (t - 500.).abs() < 110.), "{:?}", d.places);
     }
 }

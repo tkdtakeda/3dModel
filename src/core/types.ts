@@ -25,7 +25,7 @@ export interface LibraryItem extends Material {
   set?: { parts: Part[]; deck: Deck | null } | null;
 }
 export interface BomLine extends Material { key: string; name: string; size: string; count: number; total: number; parts: string[]; extras: string[]; wraps: string[]; finishes: string[] }
-export interface Bom { lines: BomLine[]; quantity: number; hidden: number }
+export interface Bom { lines: BomLine[]; quantity: number; warnings: string[]; hidden: number }
 export interface Wrap {
   id: string; name: string;
   /** 包む相手。部品か、別の包紙 */
@@ -63,6 +63,9 @@ export interface Project {
 export interface DeckLayer {
   id: string; name: string; dir: 'x' | 'z'; count: number; width: number; height: number;
   section: 'box' | 'wedge'; top: number; span: number;
+  /** 1 本ずつの幅（空なら width でそろえる） */
+  widths: number[];
+  groove: number; grooveDepth: number;
 }
 /** 手作りの台・蓋。組み立ての計算は Rust（deck.rs）が行う。 */
 export interface Deck {
@@ -72,11 +75,11 @@ export interface Deck {
 export interface DeckPreset { id: string; icon: string; summary: string; deck: Deck }
 export interface Finish {
   id: string; name: string; kind: 'band' | 'cover'; scope: 'all' | 'load' | 'pick'; targets: string[];
-  way: 'over' | 'girth' | 'bore'; dir: 'x' | 'z' | 'both'; count: number; margin: number; places: number[]; each: boolean; angle: number;
+  way: 'over' | 'girth' | 'bore'; dir: 'x' | 'z' | 'both'; count: number; margin: number; places: number[]; groove: boolean; each: boolean; angle: number;
   width: number; thickness: number; overlap: number; ease: number; hem: 'load' | 'floor' | 'height'; hemAt: number;
   color: string; hidden: boolean; sample: boolean; material: Material;
 }
-export interface FinishResult { mesh: MeshData; pieces: { size: string; count: number }[]; notes: string[]; warnings: string[]; room: number; places: number[] }
+export interface FinishResult { mesh: MeshData; pieces: { size: string; count: number }[]; notes: string[]; warnings: string[]; room: number; places: number[]; grooves: number; fix: '' | 'lid' }
 /** 人が直した手順。text が空なら割り出した文、members が空なら人が足した手順。 */
 export interface Step { id: string; members: string[]; text: string; note: string; sample: boolean }
 /** 画面と手順書に出す手順 */
@@ -111,7 +114,7 @@ export interface Page { width: number; height: number; items: DrawItem[] }
 export interface Drawing { pages: Page[]; warnings: string[] }
 export interface DrawingOptions { paper: 'A4' | 'A3'; style: 'drawing' | 'picture' | 'steps'; materials: boolean; showWrap: boolean; hiddenLines: boolean; reveal: boolean; date: string }
 
-export const FILE_VERSION = 4;
+export const FILE_VERSION = 5;
 export const emptyProject = (): Project => ({
   version: FILE_VERSION, name: '無題', meta: { author: '', drawingNo: '', note: '' }, parts: [], wraps: [], measures: [], extras: [], quantity: 1, steps: [], decks: [], finishes: [],
 });

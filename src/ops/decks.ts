@@ -1,6 +1,6 @@
 /** 手作りの台・蓋（部品のまとまり）を置く・組み直す。1 本ずつの寸法は Rust（deck.rs）が出す。 */
 import { backend } from '../core/backend';
-import { boundsOf, ensureShapes } from '../core/geometry';
+import { boundsOf, ensureShapes, type Box } from '../core/geometry';
 import { newId, type Deck, type DeckLayer, type LibraryItem, type Part, type Project, type Vec3 } from '../core/types';
 import { moveAndDrop, placeTogether, withGroups, withRiders } from './parts';
 
@@ -24,12 +24,31 @@ export async function buildDeck(deck: Deck): Promise<Part[]> {
 const move = (parts: Part[], d: Vec3): Part[] => parts.map((q) => ({ ...q, pos: [q.pos[0] + d[0], q.pos[1] + d[1], q.pos[2] + d[2]] }));
 
 /** 今ある物の右どなり・荷の下・荷の上に、まとまりを置く */
-export function putSet(p: Project, parts: Part[], deck: Deck | null, target: ReadonlySet<string>, where: 'under' | 'top'): Project {
+export function putSet(p: Project, parts: Part[], deck: Deck | null, target: ReadonlySet<string>, where: 'under' | 'top', center?: Box): Project {
   const all = boundsOf(p.parts.filter((q) => !q.hidden)), me = boundsOf(parts)!;
   const beside: Vec3 = [all ? Math.round(all.max[0] + 100 - me.min[0]) : 0, -me.min[1], all ? (all.min[2] + all.max[2] - me.min[2] - me.max[2]) / 2 : 0];
   const next: Project = { ...p, parts: [...p.parts, ...move(parts, beside)], decks: deck ? [...p.decks, deck] : p.decks };
   const ids = new Set(parts.map((q) => q.id));
-  return target.size ? placeTogether(next, ids, withGroups(p, target), where) : next;
+  return target.size ? placeTogether(next, ids, withGroups(p, target), where, center) : next;
+}
+
+/** 荷を受けているパレットや台。`direct` なら、すぐ下にあるときだけ返す。 */
+export function baseOf(p: Project, load: Part[], direct = false): { box: Box; corner: number; deck: Deck | null } | null {
+  let q: Part | undefined = load[0];
+  const mine = new Set(load.map((x) => x.id));
+  for (let hops = 0; q && hops <= p.parts.length; hops++) {
+    const d = p.decks.find((x) => x.id === q!.group && x.place === 'under') ?? null;
+    if (d || q.kind === 'pallet') return { box: boundsOf(d ? p.parts.filter((x) => x.group === d.id) : [q])!, corner: d?.form === 'octagon' ? d.corner : 0, deck: d };
+    if (direct && !mine.has(q.id)) return null;
+    const under: string | null = q.restsOn;
+    q = under ? p.parts.find((x) => x.id === under) : undefined;
+  }
+  return null;
+}
+/** 台と同じ外形の、平らな板や紙の寸法 */
+export function sameOutline(params: Record<string, number>, box: Box, corner: number): Record<string, number> {
+  const size = (k: 0 | 2): number => Math.round((box.max[k] - box.min[k]) * 10) / 10;
+  return { ...params, form: corner ? 1 : 0, width: size(0), depth: size(2), ...(corner ? { corner } : {}) };
 }
 
 /** 組み方を変えて、同じ場所に作り直す。載っていた物は載せ直す。 */
@@ -58,7 +77,7 @@ export function rebuildDeck(p: Project, deck: Deck, parts: Part[]): Project {
 }
 
 export const newLayer = (d: Deck): DeckLayer => ({
-  id: newId(), name: '材', dir: d.layers[0]?.dir === 'x' ? 'z' : 'x', count: 3, width: 90, height: 45, section: 'box', top: 40, span: 0,
+  id: newId(), name: '材', dir: d.layers[0]?.dir === 'x' ? 'z' : 'x', count: 3, width: 90, height: 45, section: 'box', top: 40, span: 0, widths: [], groove: 0, grooveDepth: 10,
 });
 
 /** 登録したまとまりから、新しい部品一式を作る */

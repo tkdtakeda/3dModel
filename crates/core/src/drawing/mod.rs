@@ -74,6 +74,7 @@ pub fn make(project: &Project, opt: &Options) -> Res<Document> {
     };
     tables::page_numbers(&mut pages);
     let mut warnings: Vec<String> = pages.iter_mut().flat_map(|p| std::mem::take(&mut p.warnings)).collect();
+    if let Some(b) = &bom { warnings.extend(b.warnings.iter().cloned()) }
     let hidden = project.parts.iter().filter(|p| p.hidden).count() + project.wraps.iter().filter(|w| w.hidden).count();
     if opt.style != "steps" && opt.style != "picture" && project.finishes.iter().any(|f| !f.hidden && f.kind == "cover") {
         warnings.push("透明なビニールは、中が隠れるため寸法図には描いていません。3D 画像と手順書には写ります".into());

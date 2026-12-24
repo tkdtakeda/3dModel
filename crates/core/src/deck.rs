@@ -21,6 +21,19 @@ pub struct Layer {
     pub top: f64,
     /// 並べる範囲（両外側の間）。0 なら外形いっぱい。
     pub span: f64,
+    /// 1 本ずつ決めた幅（奥から、または左から）。本数と合わなければ、すべて `width`。
+    #[serde(default)]
+    pub widths: Vec<f64>,
+    /// 下の面の、長さ方向の溝の幅（0 は溝なし）と深さ。いちばん下の段だけに付ける。
+    #[serde(default)]
+    pub groove: f64,
+    #[serde(default)]
+    pub groove_depth: f64,
+}
+impl Layer {
+    fn sizes(&self) -> Vec<f64> {
+        if self.widths.len() == self.count as usize { self.widths.clone() } else { vec![self.width; self.count as usize] }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -81,12 +94,18 @@ impl Deck {
                 return Err(UserError::at(&key("count"), format!("本数は 1〜{MAX_COUNT} にしてください")));
             }
             let across = if l.dir == "x" { self.depth } else { self.width };
-            if l.span != 0. { range(key("span"), "並べる範囲", l.span, l.width, across)? }
+            let sizes = l.sizes();
+            for (i, w) in sizes.iter().enumerate() { range(key(&format!("w{i}")), "材の幅", *w, 1., 10_000.)? }
+            if l.span != 0. { range(key("span"), "並べる範囲", l.span, 1., across)? }
             let room = if l.span > 0. { l.span } else { across };
-            if l.width * l.count as f64 > room + 1e-6 {
+            let total: f64 = sizes.iter().sum();
+            if total > room + 1e-6 && !l.widths.is_empty() && l.widths.len() == sizes.len() {
+                return Err(UserError::new(format!("「{}」の幅の合計（{}）が、並べる範囲（{}）を超えています", l.name, fmt_mm(total), fmt_mm(room))));
+            }
+            if total > room + 1e-6 {
                 return Err(UserError::at(&key("count"), format!("「{}」は {} 本までしか入りません", l.name, (room / l.width + 1e-9).floor())));
             }
-            if l.section == "wedge" { range(key("top"), "上の幅", l.top, 0., l.width)? }
+            if l.section == "wedge" { range(key("top"), "上の幅", l.top, 0., sizes.iter().copied().fold(f64::INFINITY, f64::min))? }
         }
         Ok(())
     }
@@ -103,23 +122,28 @@ impl Deck {
         let mut out: Vec<Part> = vec![];
         let mut below: Vec<(String, DVec3, DVec3)> = vec![];
         let mut floor = 0.;
-        for l in self.layers.iter().rev() {
+        for (level, l) in self.layers.iter().rev().enumerate() {
             let across = if l.span > 0. { l.span } else if l.dir == "x" { self.depth } else { self.width };
-            let step = if l.count > 1 { (across - l.width) / (l.count - 1) as f64 } else { 0. };
+            let sizes = l.sizes();
+            // すき間がどこも同じになるように並べる
+            let gap = if l.count > 1 { (across - sizes.iter().sum::<f64>()) / (l.count - 1) as f64 } else { 0. };
+            let mut from = -across / 2.;
             let mut here = vec![];
-            for i in 0..l.count {
-                let t = if l.count > 1 { -(across - l.width) / 2. + step * i as f64 } else { 0. };
-                let (plus, minus) = (self.reach(l, t + l.width / 2.), self.reach(l, t - l.width / 2.));
+            for (i, &w) in sizes.iter().enumerate() {
+                let t = if l.count > 1 { from + w / 2. } else { 0. };
+                from += w + gap;
+                let (plus, minus) = (self.reach(l, t + w / 2.), self.reach(l, t - w / 2.));
                 let wedge = l.section == "wedge";
                 // 斜めの面は中央を向ける。前後に走らせるとき形の右は右、左右に走らせるときは奥になる。
                 let inward = if t.abs() < 1e-6 { 2. } else if (t < 0.) == (l.dir == "z") { 0. } else { 1. };
                 let (kind, vals): (&str, Vec<(&str, f64)>) = if wedge {
-                    ("wedge", vec![("side", inward), ("bottom", l.width), ("top", l.top), ("height", l.height), ("length", plus.min(minus) * 2.)])
+                    ("wedge", vec![("side", inward), ("bottom", w), ("top", l.top), ("height", l.height), ("length", plus.min(minus) * 2.)])
                 } else {
                     let bias = self.ends == "bias";
-                    let full = if bias { self.reach(l, (t.abs() - l.width / 2.).max(0.)) } else { plus.min(minus) };
+                    let full = if bias { self.reach(l, (t.abs() - w / 2.).max(0.)) } else { plus.min(minus) };
                     let cut = |r: f64| if bias { (full - r).max(0.) } else { 0. };
-                    ("board", vec![("length", full * 2.), ("width", l.width), ("height", l.height), ("cutFront", cut(plus)), ("cutBack", cut(minus))])
+                    let groove = if level == 0 { l.groove } else { 0. };
+                    ("board", vec![("length", full * 2.), ("width", w), ("height", l.height), ("cutFront", cut(plus)), ("cutBack", cut(minus)), ("groove", groove), ("grooveDepth", l.groove_depth.max(0.1))])
                 };
                 let given = vals.into_iter().map(|(k, v)| (k.to_string(), (v * 1000.).round() / 1000.)).collect();
                 let (_, params) = shapes::resolve(kind, &given, &vec![]).map_err(|_| UserError::at(&format!("{}:width", l.id), format!("「{}」の端の材が短くなりすぎます。落とす角を小さくしてください", l.name)))?;
@@ -129,7 +153,7 @@ impl Deck {
                     id: format!("{}-{}-{i}", self.id, l.id), name: l.name.clone(), kind: kind.into(), params, contours: vec![],
                     pos: if l.dir == "x" { [0., y, t] } else { [t, y, 0.] },
                     rot: if turned { DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2) } else { DQuat::IDENTITY }.to_array(),
-                    color: if l.height > l.width * 0.45 { "#c99d63" } else { "#e0c08a" }.into(),
+                    color: if l.height > w * 0.45 { "#c99d63" } else { "#e0c08a" }.into(),
                     rests_on: None, group: Some(self.id.clone()), hidden: false, sample: self.sample, material: Some(Material::unit("本")),
                 };
                 let (lo, hi) = bounds_of(&shapes::part_mesh(&p)?.pos);
@@ -160,7 +184,7 @@ pub struct DeckPreset {
 }
 
 fn layer(id: &str, name: &str, dir: &str, count: u32, width: f64, height: f64) -> Layer {
-    Layer { id: id.into(), name: name.into(), dir: dir.into(), count, width, height, section: "box".into(), top: 40., span: 0. }
+    Layer { id: id.into(), name: name.into(), dir: dir.into(), count, width, height, section: "box".into(), top: 40., span: 0., widths: vec![], groove: 0., groove_depth: 10. }
 }
 
 pub fn presets() -> Vec<DeckPreset> {
@@ -169,11 +193,13 @@ pub fn presets() -> Vec<DeckPreset> {
         place: place.into(), as_one: false, material: Material::unit("枚"), sample: false,
     };
     let boards = || layer("board", "板", "x", 9, 100., 20.);
+    // 脚の下の面には、バンドを通す溝がある
+    let legs = |n| Layer { groove: 30., ..layer("beam", "枕木", "z", n, 90., 90.) };
     vec![
-        DeckPreset { id: "octagon", icon: "fa-pallet", summary: "板と枕木の 2 段", deck: deck("deck", "八角パレット", "octagon", "under", vec![boards(), layer("beam", "枕木", "z", 3, 90., 90.)]) },
-        DeckPreset { id: "square", icon: "fa-table-cells", summary: "板・枕木・板の 3 段", deck: deck("deck", "手作りパレット", "rect", "under", vec![boards(), layer("beam", "枕木", "z", 3, 90., 90.), layer("foot", "下の板", "x", 3, 100., 20.)]) },
+        DeckPreset { id: "octagon", icon: "fa-pallet", summary: "板と枕木の 2 段", deck: deck("deck", "八角パレット", "octagon", "under", vec![boards(), legs(4)]) },
+        DeckPreset { id: "square", icon: "fa-table-cells", summary: "板と枕木の 2 段", deck: deck("deck", "手作りパレット", "rect", "under", vec![boards(), legs(3)]) },
         DeckPreset { id: "cradle", icon: "fa-grip-lines", summary: "台形の枕木で両側から受ける", deck: deck("deck", "横向きコイルの受け台", "rect", "under", vec![
-            Layer { section: "wedge".into(), top: 40., span: 700., ..layer("wedge", "台形の枕木", "z", 2, 160., 110.) }, boards(), layer("beam", "枕木", "z", 3, 90., 90.)]) },
+            Layer { section: "wedge".into(), top: 40., span: 700., ..layer("wedge", "台形の枕木", "z", 2, 160., 110.) }, boards(), legs(3)]) },
         DeckPreset { id: "octagon-lid", icon: "fa-layer-group", summary: "荷の上に当てる", deck: deck("deck", "八角の木の蓋", "octagon", "top", vec![layer("bar", "桟", "z", 3, 90., 30.), boards()]) },
     ]
 }
@@ -186,7 +212,7 @@ mod tests {
     fn octagon_boards_follow_the_outline() {
         let d = presets().remove(0).deck;
         let parts = d.build().unwrap();
-        assert_eq!(parts.len(), 12);
+        assert_eq!(parts.len(), 13);
         for p in &parts {
             for v in shapes::part_mesh(p).unwrap().pos {
                 assert!(v.x.abs() + v.z.abs() <= 1100. - 320. + 0.01, "{} が八角からはみ出す: {v}", p.id);
@@ -200,6 +226,27 @@ mod tests {
         // まっすぐ切ると、角を落とさず内側に収まる
         let square = Deck { ends: "square".into(), ..d }.build().unwrap();
         assert!((square.iter().find(|p| p.id == "deck-board-8").unwrap().params["length"] - 460.).abs() < 0.01);
+    }
+
+    #[test]
+    fn each_board_can_have_its_own_width() {
+        let mut d = presets().remove(0).deck;
+        d.layers[0].count = 5;
+        d.layers[0].widths = vec![200., 100., 300., 100., 200.];
+        let parts = d.build().unwrap();
+        let boards: Vec<&Part> = parts.iter().filter(|p| p.name == "板").collect();
+        assert_eq!(boards.iter().map(|p| p.params["width"]).collect::<Vec<_>>(), d.layers[0].widths);
+        // すき間は (1100 − 900) ÷ 4 = 50 でそろい、両端は外形ちょうど
+        for w in boards.windows(2) {
+            let gap = (w[1].pos[2] - w[1].params["width"] / 2.) - (w[0].pos[2] + w[0].params["width"] / 2.);
+            assert!((gap - 50.).abs() < 1e-6);
+        }
+        assert!((boards[0].pos[2] - 100. + 550.).abs() < 1e-6);
+        for p in &boards {
+            for v in shapes::part_mesh(p).unwrap().pos { assert!(v.x.abs() + v.z.abs() <= 780.01) }
+        }
+        d.layers[0].widths[2] = 900.;
+        assert!(d.build().unwrap_err().message.contains("幅の合計"));
     }
 
     #[test]

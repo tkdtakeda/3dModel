@@ -35,6 +35,7 @@ export function finishPanel(c: Context): Panel {
   const scopeNote = h('p', { class: 'tip' });
   const each = new Toggle('積んだ物を 1 個ずつ締める', (v) => patch({ each: v, places: [] }));
   const hem = new Segment<Finish['hem']>('すその位置', [{ value: 'load', label: '荷の底まで' }, { value: 'floor', label: '台の下まで' }, { value: 'height', label: '高さで決める' }], (v) => patch({ hem: v }));
+  const groove = new Toggle('枕木の溝に合わせる', (v) => patch({ groove: v, places: [] }));
   // ── 1 本ずつの位置 ──
   const free = new Toggle('1 本ずつ位置を決める', (v) => { const f = current(); if (f) patch({ places: v ? c.finishes.state(f.id)?.result?.places.map((x) => Math.round(x)) ?? [] : [] }); });
   const placeBox = h('div', { class: 'grid2' });
@@ -47,7 +48,7 @@ export function finishPanel(c: Context): Panel {
   const result = h('div', { class: 'result', 'aria-live': 'polite' });
   const tabs = h('div', { class: 'chips' });
   const editor = h('div', { 'data-form': '' },
-    section('finish-main', '掛け方', true, way.el, dir.el, hem.el, nums.hemAt.el, scope.el, scopeNote, each.el, h('div', { class: 'grid2' }, nums.count.el, nums.margin.el, nums.angle.el, nums.ease.el), free.el, placeBox),
+    section('finish-main', '掛け方', true, way.el, dir.el, hem.el, nums.hemAt.el, scope.el, scopeNote, each.el, h('div', { class: 'grid2' }, nums.count.el, nums.margin.el, nums.angle.el, nums.ease.el), groove.el, free.el, placeBox),
     section('finish-more', '材料・名前', false, h('div', { class: 'grid2' }, nums.width.el, nums.thickness.el, nums.overlap.el), name.el, code.el, note.el, h('label', { class: 'mini' }, '色'), color.el),
     button('これを外す', 'fa-trash-can', () => { const f = current(); if (f) { store.commit(removeFinish(store.project, f.id)); c.toasts.show('info', `「${f.name}」を外しました`, { label: '元に戻す', run: () => store.undo() }); } }, 'btn small quiet'));
   const adds = c.catalog.finishes.map((m) => button(m.kind === 'band' ? 'バンドを掛ける' : 'ビニールをかぶせる', m.kind === 'band' ? 'fa-link' : 'fa-umbrella', () => c.actions.addFinish(m), 'tile'));
@@ -60,9 +61,10 @@ export function finishPanel(c: Context): Panel {
     Object.entries(nums).forEach(([k, x]) => x.el.classList.toggle('server', k === at));
     if (s?.error) { result.replaceChildren(h('div', { class: 'note error' }, icon('fa-circle-xmark'), h('span', {}, s.error.message))); return; }
     if (!s?.result) { result.replaceChildren(h('p', { class: 'tip' }, icon('fa-spinner', 'fa-spin'), ' 計算しています')); return; }
-    const { pieces, notes, warnings } = s.result;
-    result.replaceChildren(h('h3', {}, '必要な材料（1 梱包分）'), ...pieces.map((p) => h('div', { class: 'row material' }, h('span', { class: 'row-text' }, h('b', {}, p.size)), h('span', { class: 'amount' }, h('b', {}, String(p.count)), ` ${f.material.unit}`))),
-      ...notes.map((t) => h('p', { class: 'tip' }, t)), ...warnings.map((t) => h('div', { class: 'note warn' }, icon('fa-triangle-exclamation'), h('span', {}, t))));
+    const { pieces, notes, warnings, fix } = s.result;
+    result.replaceChildren(...(pieces.length ? [h('h3', {}, '必要な材料（1 梱包分）')] : []), ...pieces.map((p) => h('div', { class: 'row material' }, h('span', { class: 'row-text' }, h('b', {}, p.size)), h('span', { class: 'amount' }, h('b', {}, String(p.count)), ` ${f.material.unit}`))),
+      ...notes.map((t) => h('p', { class: 'tip' }, t)), ...warnings.map((t) => h('div', { class: 'note warn' }, icon('fa-triangle-exclamation'), h('span', {}, t))),
+      ...(fix === 'lid' ? [button('台と同じ大きさの蓋を当てる', 'fa-window-minimize', () => void c.actions.coverForBand(f.id), 'btn wide')] : []));
   };
   const refresh = (): void => {
     const { finishes, parts } = store.project;
@@ -79,7 +81,9 @@ export function finishPanel(c: Context): Panel {
     name.set(f.name); code.set(f.material.code); note.set(f.material.note); color.set(f.color);
     way.el.hidden = !band; dir.el.hidden = !band || f.way !== 'over'; hem.el.hidden = band;
     each.el.hidden = !band || f.way === 'over'; nums.count.el.hidden = !band;
-    nums.margin.el.hidden = !line || own || f.count < 2; nums.angle.el.hidden = !band || f.way !== 'bore';
+    const holes = f.way === 'over' && band ? c.finishes.state(f.id)?.result?.grooves ?? 0 : 0;
+    groove.el.hidden = !holes || own; groove.set(f.groove);
+    nums.margin.el.hidden = !line || own || f.count < 2 || (holes > 0 && f.groove); nums.angle.el.hidden = !band || f.way !== 'bore';
     nums.ease.el.hidden = band; nums.hemAt.el.hidden = band || f.hem !== 'height';
     nums.width.el.hidden = nums.overlap.el.hidden = !band; free.el.hidden = !line;
     scopeNote.textContent = band && f.way !== 'over' ? (f.scope === 'all' ? '台・蓋・角棒には巻かず、製品だけに掛けます。' : '') : f.scope === 'pick' ? `${f.targets.length} 個に掛けています。別の物を選んで「選んだ物」を押すと変わります。` : '';

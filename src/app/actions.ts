@@ -5,8 +5,8 @@ import { copyTable } from '../core/clipboard';
 import { ensureShapes, shapeOf, type Box } from '../core/geometry';
 import { emptyProject, newId, today, type Bom, type Deck, type DeckPreset, type DrawingOptions, type FaceState, type Finish, type LibraryItem, type Material, type Part, type Preset, type Project, type Reveal, type Vec3, type WrapInfo } from '../core/types';
 import { addExtra, material, removeExtra, sameMaterial, type ExtraDraft } from '../ops/materials';
-import { deckOf, buildDeck, fromSet, putSet, rebuildDeck } from '../ops/decks';
-import { newFinish } from '../ops/finishes';
+import { baseOf, deckOf, buildDeck, sameOutline, fromSet, putSet, rebuildDeck } from '../ops/decks';
+import { finishTargets, newFinish } from '../ops/finishes';
 import { chock, makeRow, stackTiers, type RowSpec, type TierSpec } from '../ops/arrange';
 import * as ops from '../ops/parts';
 import { countsOf, packProblem, packsOf, packText, repack, specOf, type PackSpec } from '../ops/packs';
@@ -52,8 +52,56 @@ export class Actions {
   addPreset(s: Preset): Promise<void> {
     return this.guard(async () => {
       const { selected } = this.c.store;
+      if (s.id === 'sheet' && selected.length) { await this.laySheet(s); return; }
       const near = s.kind === 'lid' && selected.length && !selected.every((q) => this.isBase(q)) ? boundsOf(selected) : null;
+      const base = near && s.over && !s.params.rim ? baseOf(this.p, selected) : null;
+      if (near && base) {
+        // 縦のバンドがまっすぐ下りるよう、平らな蓋は台と同じ大きさにする
+        const lid = await ops.fromPreset(this.p, { ...s, params: this.coverSize(s.params, near, base) });
+        this.c.store.commit(putSet(this.p, [lid], null, this.c.store.selection, 'top', base.box));
+        this.c.store.select([lid.id]);
+        this.frame();
+        this.told('ok', `「${selected[0].name}」の上に、台と同じ大きさで当てました`);
+        return;
+      }
       this.put(await ops.fromPreset(this.p, near ? { ...s, params: this.fitLid(s.params, near) } : s), s.under, s.over);
+    });
+  }
+  /** 台と同じ外形。荷のほうが大きければ、荷に合わせる。 */
+  private coverSize(p: Record<string, number>, load: Box, base: { box: Box; corner: number }): Record<string, number> {
+    const wide = ([0, 2] as const).some((k) => load.max[k] - load.min[k] > base.box.max[k] - base.box.min[k] + 1);
+    return wide ? this.fitLid(p, load) : sameOutline(p, base.box, base.corner);
+  }
+  /** 敷き紙：製品と、それを受けているパレットの間に入れる */
+  private async laySheet(s: Preset): Promise<void> {
+    const { selected, selection } = this.c.store;
+    const base = selected.every((q) => this.isBase(q));
+    // パレットを選んでいて、もう製品が載っていれば、その製品の下に入れる
+    const riders = base ? this.p.parts.filter((q) => q.restsOn && selection.has(q.restsOn) && !selection.has(q.id)) : [];
+    const load = base ? riders : selected;
+    const on = base ? selected : null;
+    const box = on ? boundsOf(on)! : boundsOf(selected)!;
+    const under = baseOf(this.p, on ?? selected, true);
+    const target = load.length ? new Set(load.map((q) => q.id)) : selection;
+    const sheet = await ops.fromPreset(this.p, { ...s, params: under ? sameOutline(s.params, under.box, under.corner) : this.fitLid(s.params, box) });
+    this.c.store.commit(putSet(this.p, [sheet], null, target, load.length ? 'under' : 'top', under?.box));
+    this.c.store.select([sheet.id]);
+    this.frame();
+    this.told('ok', load.length ? `「${load[0].name}」の下に紙を敷きました` : `「${under?.deck?.name ?? selected[0].name}」の上に紙を敷きました`);
+  }
+  /** 縦のバンドが張れるように、台と同じ大きさの蓋を荷の上に当てる */
+  coverForBand(id: string): Promise<void> {
+    return this.guard(async () => {
+      const f = this.p.finishes.find((x) => x.id === id);
+      const s = this.c.catalog.presets.find((x) => x.id === 'lid');
+      const parts = f ? finishTargets(this.p, f).filter((q) => !q.hidden) : [];
+      const load = parts.filter((q) => !q.material), box = boundsOf(parts);
+      if (!f || !s || !box) return;
+      const base = baseOf(this.p, load.length ? load : parts) ?? { box, corner: 0 };
+      const lid = await ops.fromPreset(this.p, { ...s, params: this.coverSize(s.params, boundsOf(load.length ? load : parts)!, base) });
+      const next = putSet(this.p, [lid], null, new Set((load.length ? load : parts).map((q) => q.id)), 'top', base.box);
+      this.c.store.commit(f.scope === 'pick' ? { ...next, finishes: next.finishes.map((x) => (x.id === id ? { ...x, targets: [...x.targets, lid.id] } : x)) } : next);
+      this.told('ok', '台と同じ大きさの蓋を当てました。厚みは蓋をクリックすると変えられます');
     });
   }
   /** 蓋は、選んだ荷に合う大きさで出す（ふちが荷に当たらないよう、少し広げる） */
@@ -69,24 +117,34 @@ export class Actions {
       const load = this.c.store.selected.filter((q) => !q.material);
       const b = load.length ? boundsOf(load) : null;
       const deck: Deck = { ...structuredClone(s.deck), id: newId() };
+      const base = b && deck.place === 'top' ? baseOf(this.p, load) : null;
       if (b) {
         // 選んだ荷が載る大きさにする
         const up = (v: number): number => Math.max(300, Math.ceil(v / 10 - 1e-6) * 10);
         [deck.width, deck.depth] = [up(b.max[0] - b.min[0]), up(b.max[2] - b.min[2])];
         deck.corner = Math.round(Math.min(deck.width, deck.depth) * 0.029) * 10;
+        // 蓋は、縦のバンドがまっすぐ下りるよう、下の台の外形に合わせる
+        if (base) {
+          const o = this.coverSize({}, b, base);
+          [deck.width, deck.depth] = [o.width, o.depth];
+          if (base.corner && o.corner === base.corner) deck.corner = base.corner;
+          else if (!base.corner) deck.form = 'rect';
+        }
         const wedge = deck.layers.find((l) => l.section === 'wedge');
         if (wedge) wedge.span = Math.round(deck.width * 0.064) * 10;
+        // 小さい台では、入りきる本数に減らす
+        for (const l of deck.layers) l.count = Math.max(1, Math.min(l.count, Math.floor((l.span || (l.dir === 'x' ? deck.depth : deck.width)) / (l.width * 1.1))));
       }
-      this.putGroup(await buildDeck(deck), deck, deck.place, deck.name);
+      this.putGroup(await buildDeck(deck), deck, deck.place, deck.name, base?.box);
     });
   }
-  private putGroup(parts: Part[], deck: Deck | null, place: 'under' | 'top', name: string): void {
+  private putGroup(parts: Part[], deck: Deck | null, place: 'under' | 'top', name: string, center?: Box): void {
     const { selection, selected } = this.c.store;
     // 資材だけを選んでいるときの「下に敷く」は、意図がはっきりしないので横に置く
     const target = selected.length && (place === 'top' || selected.some((q) => !q.material)) ? selection : new Set<string>();
     const first = !this.p.parts.length;
     const near = selected[0]?.name;
-    this.c.store.commit(putSet(this.p, parts, deck, target, place));
+    this.c.store.commit(putSet(this.p, parts, deck, target, place, center));
     this.c.store.select(parts.map((q) => q.id));
     this.frame(first);
     this.told('ok', !target.size ? `「${name}」を置きました` : place === 'top' ? `「${near}」の上に当てました` : `「${near}」の下に敷きました`);

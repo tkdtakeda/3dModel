@@ -1,6 +1,6 @@
 /** 部品への操作。すべて「今の内容 → 新しい内容」の関数で、画面には触れない。 */
 import * as THREE from 'three';
-import { boundsOf, dropOnto, ensureShapes, place } from '../core/geometry';
+import { boundsOf, dropOnto, ensureShapes, place, type Box } from '../core/geometry';
 import { newId, type LibraryItem, type Part, type Preset, type Project, type Quat, type Vec3 } from '../core/types';
 import { pruneFinishes } from './finishes';
 import { contents, paperBetween, prune } from './wraptree';
@@ -197,13 +197,17 @@ export function putUnder(p: Project, id: string, targetId: string): Project {
 export const addUnder = (p: Project, q: Part, targetId: string): Project => putUnder(add(p, q), q.id, targetId);
 
 /** まとまりを崩さずに、相手（1 つか、ひとまとまり）の中心の真上・真下へ動かす */
-export function placeTogether(p: Project, ids: Set<string>, target: Set<string>, where: 'top' | 'under'): Project {
+export function placeTogether(p: Project, ids: Set<string>, target: Set<string>, where: 'top' | 'under', center?: Box): Project {
   // 相手のほうが自分に載っているときは、先に関係を切る（自分ごと動いてしまうため）
   const cut = (q: Part, by: Set<string>): Part => (by.has(q.id) && q.restsOn && !by.has(q.restsOn) ? { ...q, restsOn: null } : q);
-  const free = { ...p, parts: p.parts.map((q) => cut(cut(q, ids), target)) };
-  const me = boundsOf(free.parts.filter((q) => ids.has(q.id))), it = boundsOf(free.parts.filter((q) => target.has(q.id)));
+  const above = withRiders(p, ids);
+  const riding = new Set([...target].filter((id) => above.has(id) && !ids.has(id)));
+  const free = { ...p, parts: p.parts.map((q) => cut(cut(q, ids), riding)) };
+  const me = boundsOf(free.parts.filter((q) => ids.has(q.id)));
+  let it = boundsOf(free.parts.filter((q) => target.has(q.id)));
   if (!me || !it) return p;
-  const d = (k: 0 | 2): number => (it.min[k] + it.max[k] - me.min[k] - me.max[k]) / 2;
+  it = center ?? it;
+  const d = (k: 0 | 2): number => (it!.min[k] + it!.max[k] - me.min[k] - me.max[k]) / 2;
   if (where === 'top') return moveAndDrop(free, withRiders(free, ids), d(0), d(2)).project;
   // 相手をいったんよけて自分を置き、その上へ相手を戻す
   const lifted = withRiders(free, target);

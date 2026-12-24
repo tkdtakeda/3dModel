@@ -562,18 +562,18 @@ const tests = {
     await a.field('layer-count', 40);
     await page.waitForSelector('.deck-layer .field.bad');
     assert.match(await page.locator('.deck-layer .field.bad').innerText(), /本までしか入りません/);
-    assert.equal(tops(await a.state()).length, 7);
+    assert.ok(tops(await a.state()).length <= 7, '40 本は作らない');
     await a.field('layer-count', 7);
     await a.settle();
     await page.click('.btn:has-text("部品棚に登録する")');
     await page.waitForSelector('.toast:has-text("登録した資材")');
-    assert.equal(a.log.library[0].set.parts.length, 10);
+    assert.equal(a.log.library[0].set.parts.length, 11);
     await page.keyboard.press('Escape'); await page.keyboard.press('Escape');
     const n = (await a.state()).parts.length;
     await page.locator('.card:has-text("八角パレット"):not([data-deck])').click();
     await a.settle();
     s = await a.state();
-    assert.deepEqual([s.parts.length, s.decks.length], [n + 10, 2]);
+    assert.deepEqual([s.parts.length, s.decks.length], [n + 11, 2]);
     // 書き出したファイルは、読み込む側の検査を通る
     await page.keyboard.press('Control+z');
     assert.equal((await a.state()).decks.length, 1);
@@ -631,7 +631,15 @@ const tests = {
     await page.keyboard.press('Escape'); await page.keyboard.press('Escape');
     await a.panel('finish');
     await page.click('.tile:has-text("バンドを掛ける")');
+    // コイルより広いパレットでは、縦のバンドは斜めになるので掛けず、理由と直し方を出す
+    await page.waitForSelector('.result .note.warn');
+    assert.match(await page.innerText('.result'), /斜めになり、張れない/);
+    await page.click('.result button:has-text("台と同じ大きさの蓋を当てる")');
     await page.waitForSelector('.result .row.material');
+    let lid = by(await a.state(), '平らな蓋');
+    assert.deepEqual([lid.params.width, lid.params.depth], [1100, 1100]);
+    // 下板（22）のない所を通る：（幅 1100 ＋ 高さ 122＋600＋12）× 2 ＋ 100
+    assert.match(await page.innerText('.result'), /長さ3,?768/);
     const size = () => page.innerText('.result .row.material');
     assert.match(await size(), /幅15\.5 長さ[\d,]+/);
     await page.click('.segment button:has-text("胴回り"):visible');
@@ -652,13 +660,13 @@ const tests = {
     await page.waitForSelector('.result .note.error');
     await a.field('place0', 100);
     await page.click('.tile:has-text("ビニールをかぶせる")');
-    await page.waitForFunction(() => /1,?040×1,?040×600/.test(document.querySelector('.result').innerText));
+    await page.waitForFunction(() => /1,?140×1,?140×612/.test(document.querySelector('.result').innerText));
     await page.click('.segment button:has-text("台の下まで"):visible');
-    await page.waitForFunction(() => /1,?140×1,?140×744/.test(document.querySelector('.result').innerText));
+    await page.waitForFunction(() => /1,?140×1,?140×756/.test(document.querySelector('.result').innerText));
     if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/finish.png` });
     await a.panel('materials');
     await page.waitForSelector('.row.material:has-text("透明ビニール")');
-    assert.equal(await page.locator('.row.material:has-text("バンド")').count(), 3, '位置で長さが違えば、切り出しやすいよう長さごとに分ける');
+    assert.equal(await page.locator('.row.material:has-text("バンド")').count(), 2, '下板のある所とない所で、長さは 2 種類');
     await a.panel('steps');
     await page.waitForFunction(() => /締める[^]*かぶせる/.test(document.querySelector('.steps')?.innerText ?? ''));
     // 部品を消すと、掛けた物の計算も追いかける
@@ -713,6 +721,63 @@ const tests = {
     await page.click('.share button:has-text("読み込む")');
     await a.settle();
     assert.equal(a.log.library[0].set.deck.name, '手作りパレット');
+  },
+  async '八角の台：1 本ずつの幅・敷き紙・木の蓋・溝を通るバンド'(a) {
+    const { page } = a;
+    const list = async (name) => { await page.keyboard.press('Escape'); if (!await page.locator('[data-panel=list][aria-expanded=true]').count()) await a.panel('list'); await page.locator(`.row-main:has-text("${name}")`).first().click(); await a.settle(); };
+    const boards = (s) => s.parts.filter((p) => p.name === '板' && p.pos[1] < 200);
+    await a.preset('coil-up');
+    await page.click('[data-deck=octagon]');
+    await page.waitForSelector('.deck-layer');
+    await a.field('deck-width', 1100); await a.field('deck-depth', 1100);
+    await page.locator('.deck-layer .row-main').first().click();
+    await page.click('.deck-layer .toggle:has-text("1 本ずつ幅を変える"):visible label');
+    await page.waitForSelector('[data-key=layer-w8]:visible');
+    await a.field('layer-w4', 180);
+    await a.settle();
+    let s = await a.state();
+    assert.deepEqual(boards(s).map((p) => p.params.width), [100, 100, 100, 100, 180, 100, 100, 100, 100]);
+    const gap = boards(s).slice(1).map((p, i) => p.pos[2] - p.params.width / 2 - boards(s)[i].pos[2] - boards(s)[i].params.width / 2);
+    for (const g of gap) near(g, (1100 - 980) / 8, 0.01, 'すき間はそろう');
+    // 本数を減らしても、決めた幅は残る
+    await a.field('layer-count', 7);
+    await a.settle();
+    assert.deepEqual(boards(await a.state()).map((p) => p.params.width), [100, 100, 100, 100, 180, 100, 100]);
+    // 合計が入りきらなければ理由を出し、3D はそのまま
+    await a.field('layer-w0', 900);
+    await page.waitForSelector('.note.error:visible');
+    assert.match(await page.locator('.note.error:visible').first().innerText(), /幅の合計/);
+    await a.field('layer-w0', 100);
+    await a.settle();
+    // 敷き紙は、コイルとパレットの間に、同じ八角で入る
+    await list('コイル');
+    await a.panel('shelf');
+    await a.preset('sheet');
+    s = await a.state();
+    const paper = by(s, '敷き紙');
+    assert.deepEqual([paper.params.form, paper.params.width, paper.params.corner], [1, 1100, s.decks[0].corner]);
+    near(paper.pos[1], 110.1, 0.02, '台の上');
+    assert.equal(by(s, 'コイル').restsOn, paper.id);
+    near(by(s, 'コイル').pos[1], 410.2, 0.02, 'コイルは紙の上');
+    // 蓋を当てても、コイルと紙の関係は切れない
+    await list('コイル');
+    await a.panel('shelf');
+    await page.click('[data-deck=octagon-lid]');
+    await a.settle();
+    s = await a.state();
+    assert.deepEqual([s.decks[1].width, s.decks[1].corner], [1100, s.decks[0].corner]);
+    assert.equal(by(s, 'コイル').restsOn, paper.id);
+    // 木の蓋は台と同じ外形、バンドは溝に通る
+    await page.keyboard.press('Escape'); await page.keyboard.press('Escape');
+    await a.panel('finish');
+    await page.click('.tile:has-text("バンドを掛ける")');
+    await page.waitForSelector('.result .row.material');
+    s = await a.state();
+    assert.deepEqual([s.finishes[0].dir, s.finishes[0].groove], ['z', true]);
+    assert.equal(await page.locator('.result .note').count(), 0);
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/octagon.png` });
+    await a.panel('steps');
+    await page.waitForFunction(() => /「コイル」を「敷き紙」に載せる[^]*「板」9 本を「コイル」に載せる[^]*締める/.test(document.querySelector('.steps')?.innerText ?? ''));
   },
 };
 

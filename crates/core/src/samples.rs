@@ -142,14 +142,17 @@ fn tower() -> Project {
     let mut bore = finish("s-bore", "コイルのバンド", "band");
     (bore.way, bore.count, bore.angle) = ("bore".into(), 3, 30.);
     let mut over = finish("s-over", "PPバンド", "band");
-    (over.dir, over.margin) = ("both".into(), 300.);
+    over.dir = "z".into();
     let mut bag = finish("s-bag", "透明ビニール", "cover");
     bag.hem = "floor".into();
     project(parts, vec![], vec![base, top], vec![bore, over, bag])
 }
 
 fn cradle() -> Project {
-    let (mut parts, base) = made("s-base", "コイルの受け台", 2, (1100., 900.), 0.);
+    // 奥行をコイルの幅とそろえ、縦のバンドがまっすぐ下りるようにする
+    let mut base = Deck { id: "s-base".into(), name: "コイルの受け台".into(), depth: 600., as_one: true, sample: true, ..deck::presets().remove(2).deck };
+    base.layers[1].count = 5;
+    let mut parts = base.build().expect("サンプルの台は正しいこと");
     // 斜めの面（内側の下端 ±190、上端 ±310、高さ 110）に、直径 1000 の円が接する高さ
     let mut lift: f64 = 0.;
     for i in 0..=2000 {
@@ -161,9 +164,9 @@ fn cradle() -> Project {
     let mut girth = finish("s-girth", "胴のバンド", "band");
     (girth.way, girth.margin) = ("girth".into(), 120.);
     let mut bore = finish("s-bore", "穴のバンド", "band");
-    (bore.way, bore.count, bore.angle) = ("bore".into(), 3, 90.);
+    (bore.way, bore.count, bore.angle) = ("bore".into(), 3, 60.);
     let mut over = finish("s-over", "PPバンド", "band");
-    over.margin = 200.;
+    (over.dir, over.count) = ("z".into(), 1);
     project(parts, vec![], vec![base], vec![girth, bore, over])
 }
 
@@ -276,7 +279,8 @@ mod tests {
                 crate::wrap::wrap(&p.parts, &p.wraps, w).unwrap();
             }
             for f in &p.finishes {
-                crate::finish::make(&p.parts, &p.wraps, f).unwrap();
+                let made = crate::finish::make(&p.parts, &p.wraps, f).unwrap();
+                assert!(!made.pieces.is_empty() && made.warnings.is_empty(), "{} {}: {:?}", s.id, f.name, made.warnings);
             }
             let part_ids: Vec<_> = p.parts.iter().map(|q| &q.id).collect();
             assert!(p.parts.iter().filter_map(|q| q.rests_on.as_ref()).all(|r| part_ids.contains(&r)));

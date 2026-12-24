@@ -71,6 +71,7 @@ export function materialsPanel(c: Context): Panel {
     if (!why) copy.title = 'Excel などに、そのまま貼り付けられます';
     if (!bom) return;
     rows.replaceChildren(...(bom.lines.length ? bom.lines.map(row) : [h('p', { class: 'tip' }, 'まだありません。パレットや松板を 3D に置くと、自動で数えます。')]),
+      ...bom.warnings.map((t) => h('div', { class: 'note warn' }, icon('fa-triangle-exclamation'), h('span', {}, t))),
       ...(bom.hidden ? [h('p', { class: 'tip' }, `隠しているもの ${bom.hidden} 個も数に入れています。`)] : []));
   };
   const count_ = latestOnly((p: Project) => backend.core<Bom>('materials', p), (b) => { bom = b; draw(); }, (e) => {

@@ -78,7 +78,7 @@ fn seats<'a>(parts: &[&'a Part], sets: &HashSet<&str>, decks: &[crate::deck::Dec
                 })
                 .collect();
             let top = near.iter().map(|&j| boxes[j].1.y).fold(0., f64::max);
-            below = near.into_iter().filter(|&j| boxes[j].1.y > top - 1.).collect();
+            below = near.into_iter().filter(|&j| boxes[j].1.y > top - 0.15).collect();
         }
         let same_set = |j: usize| q.group.as_deref().is_some_and(|g| sets.contains(g) || decks.iter().any(|d| d.as_one && d.id == g)) && parts[j].group == q.group;
         let level = below.iter().filter_map(|&j| out[j].as_ref().map(|s| s.level + !same_set(j) as usize)).max().unwrap_or(0);
@@ -208,6 +208,7 @@ fn derive(project: &Project) -> Res<Vec<StepView>> {
         while out.get(at).is_some_and(|s| done.iter().any(|d| d.2 == s.id)) { at += 1 }
         if let Some(i) = last.as_ref().and_then(|l| out.iter().position(|s| s.id == *l)) { at = at.max(i + 1) }
         let n: u32 = crate::finish::make(&project.parts, &project.wraps, f)?.pieces.iter().map(|p| p.count).sum();
+        if n == 0 { continue }
         let auto = if f.kind == "cover" { format!("「{}」をかぶせる", f.name) } else { format!("「{}」{n} {}で{}", f.name, f.material.unit, match f.way.as_str() { "girth" => "胴回りを締める", "bore" => "穴を通して締める", _ => "縦に締める" }) };
         out.insert(at, StepView { id: f.id.clone(), members: vec![f.id.clone()], auto, needs, ..Default::default() });
         last = Some(f.id.clone());

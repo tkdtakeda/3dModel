@@ -80,6 +80,43 @@ impl Shape for Angle {
     }
 }
 
+/// 下の面に、長さ方向の溝がある材。幅方向の帯 × 上下 2 段のます目で考え、外に出る面だけを張る。
+fn grooved(l: f64, w: f64, h: f64, f: f64, b: f64, g: f64, depth: f64) -> Mesh {
+    let mut ys = vec![-w, f - w, -g, g, w - b, w];
+    ys.sort_by(f64::total_cmp);
+    ys.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+    let zs = [-h, depth - h, h];
+    let end = |y: f64| l - (f - w - y).max(0.) - (y - w + b).max(0.);
+    let solid = |i: isize, k: isize| {
+        i >= 0 && k >= 0 && k < 2 && i + 1 < ys.len() as isize && {
+            let mid = (ys[i as usize] + ys[i as usize + 1]) / 2.;
+            k == 1 || mid.abs() > g
+        }
+    };
+    let mut m = Mesh::default();
+    let mut seen: std::collections::HashMap<(usize, usize, bool), u32> = Default::default();
+    for i in 0..ys.len() as isize - 1 {
+        for k in 0..2isize {
+            if !solid(i, k) { continue }
+            let (i0, k0) = (i as usize, k as usize);
+            let mut at = |iy: usize, iz: usize, right: bool| *seen.entry((iy, iz, right)).or_insert_with(|| {
+                m.pos.push(glam::DVec3::new(if right { end(ys[iy]) } else { -end(ys[iy]) }, ys[iy], zs[iz]));
+                m.pos.len() as u32 - 1
+            });
+            let mut quads = vec![
+                [at(i0, k0, true), at(i0 + 1, k0, true), at(i0 + 1, k0 + 1, true), at(i0, k0 + 1, true)],
+                [at(i0, k0, false), at(i0, k0 + 1, false), at(i0 + 1, k0 + 1, false), at(i0 + 1, k0, false)],
+            ];
+            if !solid(i, k + 1) { quads.push([at(i0, k0 + 1, false), at(i0, k0 + 1, true), at(i0 + 1, k0 + 1, true), at(i0 + 1, k0 + 1, false)]) }
+            if !solid(i, k - 1) { quads.push([at(i0, k0, false), at(i0 + 1, k0, false), at(i0 + 1, k0, true), at(i0, k0, true)]) }
+            if !solid(i - 1, k) { quads.push([at(i0, k0, false), at(i0, k0, true), at(i0, k0 + 1, true), at(i0, k0 + 1, false)]) }
+            if !solid(i + 1, k) { quads.push([at(i0 + 1, k0, false), at(i0 + 1, k0 + 1, false), at(i0 + 1, k0 + 1, true), at(i0 + 1, k0, true)]) }
+            m.tri.extend(quads.iter().flat_map(|q| [[q[0], q[1], q[2]], [q[0], q[2], q[3]]]));
+        }
+    }
+    m
+}
+
 /// 両端の角を 45° に落とせる板・角材。長さは左右方向。
 pub struct Board;
 impl Shape for Board {
@@ -91,6 +128,8 @@ impl Shape for Board {
             mm("length", "長さ", 1000.), mm("width", "幅", 100.), mm("height", "厚み（高さ）", 20.),
             ParamDef { hint: "45° に切る長さ", ..may_be_zero(mm("cutFront", "手前の角を落とす", 0.)) },
             ParamDef { hint: "45° に切る長さ", ..may_be_zero(mm("cutBack", "奥の角を落とす", 0.)) },
+            ParamDef { hint: "下の面。0 は溝なし", ..may_be_zero(mm("groove", "バンドの溝の幅", 0.)) },
+            mm("grooveDepth", "溝の深さ", 10.),
         ]
     }
     fn check(&self, p: &Params, _: &Contours) -> Res<()> {
@@ -101,11 +140,20 @@ impl Shape for Board {
         if f.max(b) * 2. >= get(p, "length") {
             return Err(UserError::at("length", "長さは、落とす角の 2 倍より長くしてください"));
         }
+        if get(p, "groove") > 0. && get(p, "groove") >= get(p, "width") {
+            return Err(UserError::at("groove", "溝の幅は、材の幅より小さくしてください"));
+        }
+        if get(p, "groove") > 0. && get(p, "grooveDepth") >= get(p, "height") {
+            return Err(UserError::at("grooveDepth", "溝の深さは、材の高さより小さくしてください"));
+        }
         Ok(())
     }
     fn mesh(&self, p: &Params, _: &Contours) -> Mesh {
         let [l, w, h] = [get(p, "length") / 2., get(p, "width") / 2., get(p, "height") / 2.];
         let (f, b) = (get(p, "cutFront"), get(p, "cutBack"));
+        if get(p, "groove") > 0. {
+            return grooved(l, w, h, f, b, get(p, "groove") / 2., get(p, "grooveDepth")).map(z_to_y);
+        }
         // 平面図の下側（y が負）が手前
         let right = [(l - f, -w), (l, -w + f), (l, w - b), (l - b, w)];
         let ring = right.iter().map(|&(x, y)| DVec2::new(x, y)).chain(right.iter().rev().map(|&(x, y)| DVec2::new(-x, y))).collect();
@@ -113,7 +161,7 @@ impl Shape for Board {
     }
     fn size_text(&self, p: &Params) -> String {
         let cut = get(p, "cutFront").max(get(p, "cutBack"));
-        list(&values(p, &["length", "width", "height"])) + &if cut > 0. { format!(" 端{}斜め", fmt_mm(cut)) } else { String::new() }
+        list(&values(p, &["length", "width", "height"])) + &if cut > 0. { format!(" 端{}斜め", fmt_mm(cut)) } else { String::new() } + if get(p, "groove") > 0. { " 溝付き" } else { "" }
     }
 }
 
@@ -179,4 +227,22 @@ impl Shape for Lid {
         format!("{form}{}{}", list(&values(p, &["width", "depth", "thickness"])), if rim > 0. { format!(" ふち{}", fmt_mm(rim)) } else { String::new() })
     }
     fn round(&self, _: &Params) -> Option<Round> { None }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn grooved_beam_is_closed_and_loses_only_the_groove() {
+        for (f, b) in [(0., 0.), (90., 0.), (30., 20.)] {
+            let make = |g: f64| {
+                let p = [("length", 1000.), ("width", 90.), ("height", 90.), ("cutFront", f), ("cutBack", b), ("groove", g), ("grooveDepth", 10.)].iter().map(|(k, v)| (k.to_string(), *v)).collect();
+                let (s, p) = crate::shapes::resolve("board", &p, &vec![]).unwrap();
+                s.mesh(&p, &vec![])
+            };
+            let (plain, m) = (make(0.), make(30.));
+            assert!(m.edges().iter().all(|e| e.normals.len() == 2), "閉じた形");
+            let lost = plain.volume() - m.volume();
+            assert!(lost > 30. * 10. * 900. && lost <= 30. * 10. * 1000. + 1e-3, "{f} {b}: {lost}");
+        }
+    }
 }
