@@ -129,7 +129,8 @@ impl Shape for Board {
             ParamDef { hint: "45° に切る長さ", ..may_be_zero(mm("cutFront", "手前の角を落とす", 0.)) },
             ParamDef { hint: "45° に切る長さ", ..may_be_zero(mm("cutBack", "奥の角を落とす", 0.)) },
             ParamDef { hint: "0 は溝なし", ..may_be_zero(mm("groove", "バンドの溝の幅", 0.)) },
-            mm("grooveDepth", "溝の深さ", 10.),
+            // 溝の幅があって深さが 0 なら、「溝を切れるが、まだ切っていない材」を表す
+            ParamDef { hint: "0 は溝を切らない", ..may_be_zero(mm("grooveDepth", "溝の深さ", 10.)) },
             choice("grooveSide", "溝の面", &["下の面", "上の面"], 0),
         ]
     }
@@ -152,7 +153,7 @@ impl Shape for Board {
     fn mesh(&self, p: &Params, _: &Contours) -> Mesh {
         let [l, w, h] = [get(p, "length") / 2., get(p, "width") / 2., get(p, "height") / 2.];
         let (f, b) = (get(p, "cutFront"), get(p, "cutBack"));
-        if get(p, "groove") > 0. {
+        if get(p, "groove") > 0. && get(p, "grooveDepth") > 0. {
             let mut m = grooved(l, w, h, f, b, get(p, "groove") / 2., get(p, "grooveDepth"));
             if get(p, "grooveSide") == 1. {
                 // 上下を返すと面の向きが裏返るので、頂点の順も返す
@@ -168,7 +169,7 @@ impl Shape for Board {
     }
     fn size_text(&self, p: &Params) -> String {
         let cut = get(p, "cutFront").max(get(p, "cutBack"));
-        list(&values(p, &["length", "width", "height"])) + &if cut > 0. { format!(" 端{}斜め", fmt_mm(cut)) } else { String::new() } + if get(p, "groove") > 0. { " 溝付き" } else { "" }
+        list(&values(p, &["length", "width", "height"])) + &if cut > 0. { format!(" 端{}斜め", fmt_mm(cut)) } else { String::new() } + if get(p, "groove") > 0. && get(p, "grooveDepth") > 0. { " 溝付き" } else { "" }
     }
 }
 

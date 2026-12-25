@@ -51,6 +51,12 @@ export class Store {
     this.future = [];
     this.apply(next);
   }
+  get previewing(): boolean { return !!this.base; }
+  /** 内容から自動で決まる部分の書き直し。人の操作ではないので、履歴にも「未保存」にも数えない。 */
+  settle(next: Project): void {
+    this.project = next;
+    this.emit('project', 'file');
+  }
   endMerge(): void { this.session++; }
 
   /** ドラッグ中などの仮の表示。履歴には残さない。 */

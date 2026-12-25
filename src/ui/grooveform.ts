@@ -1,10 +1,10 @@
 /**
  * バンドを通す溝。上蓋と枕木を、断面の絵と同じ上下に並べる。
- * 入り切り → 幅 → 深さ、の順にだけ触ればよく、溝の位置は自動で決まる。
+ * 入り切り → 幅 → 深さ、の順にだけ触ればよく、溝の位置と切る材は自動で決まる。
  */
 import type { Context } from '../app/context';
 import type { Deck } from '../core/types';
-import { grooveLayer } from '../ops/decks';
+import { grooveFlags, grooveLayer } from '../ops/decks';
 import { button, h, icon } from './dom';
 import { NumberField, RangeField, Toggle } from './fields';
 
@@ -52,18 +52,30 @@ export function grooveForm(c: Context): { el: HTMLElement; update: () => void } 
     const sizes = h('div', { class: 'grid2' }, width.el, depth.el);
     const sw = new Toggle(WORDS[side].title, (v) => set({ groove: v ? 30 : 0 }));
     const make = side === 'top' ? button('桟のある蓋を当てる', 'fa-layer-group', () => void c.actions.addDeckTo('octagon-lid'), 'btn small') : null;
-    const el = h('div', { class: 'groove', 'data-groove': side }, h('div', { class: 'groove-head' }, pic, h('div', {}, sw.el, note, make)), sizes, problem);
+    // どの材に切るか：ふだんはバンドに合わせ、絵を押せば 1 本ずつ変えられる
+    const auto = new Toggle('バンドが通る所だけに付ける', (v) => c.actions.setGroove(side, v ? { grooveAuto: true } : { grooveAuto: false, grooveAt: [] }, onError));
+    const which = h('label', { class: 'mini' }), bars = h('div', { class: 'groove-bars', role: 'group' });
+    const choose = h('div', {}, auto.el, which, bars);
+    const el = h('div', { class: 'groove', 'data-groove': side }, h('div', { class: 'groove-head' }, pic, h('div', {}, sw.el, note, make)), sizes, choose, problem);
     const update = (): void => {
       const deck = c.actions.grooveDecks(side)[0], l = deck && grooveLayer(deck);
       const ok = l?.section === 'box';
       sw.el.hidden = !ok; note.hidden = ok; if (make) make.hidden = ok || !c.actions.hasLoad;
       note.textContent = `${WORDS[side].title}：${WORDS[side].none}`;
-      sizes.hidden = !ok || !l.groove; pic.hidden = !ok;
+      sizes.hidden = choose.hidden = !ok || !l.groove; pic.hidden = !ok;
       if (!ok || !l) return;
       const w = l.widths.length === l.count ? Math.min(...l.widths) : l.width;
       sw.set(l.groove > 0);
       pic.replaceChildren(picture(side, w, l.height, l.groove, l.grooveDepth));
-      if (l.groove) { width.show(l.groove, Math.floor(w * 0.8)); depth.show(l.grooveDepth, Math.floor(l.height * 0.8)); }
+      if (!l.groove) return;
+      width.show(l.groove, Math.floor(w * 0.8));
+      depth.show(l.grooveDepth, Math.floor(l.height * 0.8));
+      auto.set(l.grooveAuto);
+      which.textContent = `溝のある${l.name}（${l.dir === 'z' ? '左' : '奥'}から。押すと 1 本ずつ変えられます）`;
+      bars.setAttribute('aria-label', which.textContent);
+      const focused = [...bars.children].indexOf(document.activeElement as Element);
+      bars.replaceChildren(...grooveFlags(l).map((on, i) => h('button', { type: 'button', class: `groove-bar ${on ? 'on' : ''}`, 'aria-pressed': String(on), title: on ? '押すと溝をやめます' : '押すと溝を付けます', 'aria-label': `${i + 1} 本目`, onclick: () => c.actions.toggleGroove(side, i, onError) }, picture(side, w, l.height, on ? l.groove : 0, l.grooveDepth))));
+      (bars.children[focused] as HTMLElement | undefined)?.focus();
     };
     return { el, update };
   });

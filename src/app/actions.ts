@@ -3,9 +3,9 @@ import { backend, latestOnly, type UserError } from '../core/backend';
 import { boundsOf } from '../core/geometry';
 import { copyTable } from '../core/clipboard';
 import { ensureShapes, shapeOf, type Box } from '../core/geometry';
-import { emptyProject, newId, today, type Bom, type Deck, type DeckPreset, type DrawingOptions, type FaceState, type Finish, type LibraryItem, type Material, type Part, type Preset, type Project, type Reveal, type Vec3, type WrapInfo } from '../core/types';
+import { emptyProject, newId, today, type Bom, type Deck, type DeckLayer, type DeckPreset, type DrawingOptions, type FaceState, type Finish, type LibraryItem, type Material, type Part, type Preset, type Project, type Reveal, type Vec3, type WrapInfo } from '../core/types';
 import { addExtra, material, removeExtra, sameMaterial, type ExtraDraft } from '../ops/materials';
-import { alignLid, baseOf, deckOf, grooveLayer, buildDeck, sameOutline, fromSet, putSet, rebuildDeck } from '../ops/decks';
+import { alignLid, baseOf, deckOf, fitGrooves, grooveFlags, grooveLayer, buildDeck, sameOutline, fromSet, putSet, rebuildDeck } from '../ops/decks';
 import { finishTargets, newFinish } from '../ops/finishes';
 import { chock, lyingAxis, makeRow, stackTiers, type RowSpec, type TierSpec } from '../ops/arrange';
 import * as ops from '../ops/parts';
@@ -147,7 +147,7 @@ export class Actions {
     (e, a) => a.onError(e.message),
   );
   /** 上蓋・枕木の溝をまとめて変える。上蓋に溝を付けるときは、桟を枕木の位置にそろえる。 */
-  setGroove(side: Deck['place'], patch: { groove?: number; grooveDepth?: number }, onError: (m: string | null) => void, merge = ''): void {
+  setGroove(side: Deck['place'], patch: Partial<Pick<DeckLayer, 'groove' | 'grooveDepth' | 'grooveAt' | 'grooveAuto'>>, onError: (m: string | null) => void, merge = ''): void {
     const base = this.grooveDecks('under')[0];
     const decks = this.grooveDecks(side).map((d) => {
       const turnedOn = side === 'top' && patch.groove && !grooveLayer(d).groove;
@@ -156,6 +156,23 @@ export class Actions {
       return { ...from, layers: from.layers.map((l) => (l === target ? { ...l, ...patch } : l)) };
     });
     this.grooveLatest({ decks, session: this.c.store.session, merge: merge && `groove:${side}:${merge}`, onError });
+  }
+  /** 1 本だけ溝を付ける・やめる。ここからは人が決めた並びになる。 */
+  toggleGroove(side: Deck['place'], i: number, onError: (m: string | null) => void): void {
+    const l = grooveLayer(this.grooveDecks(side)[0]);
+    const at = grooveFlags(l).map((v, k) => (k === i ? !v : v));
+    // 最後の 1 本をやめたら、溝そのものをやめる
+    this.setGroove(side, at.some((v) => v) ? { grooveAt: at, grooveAuto: false } : { groove: 0, grooveAt: [], grooveAuto: true }, onError);
+  }
+  /** バンドの位置が決まるたびに、自動の溝を合わせる */
+  async refitGrooves(): Promise<void> {
+    const { store, finishes } = this.c, p = this.p, used = finishes.usedGrooves();
+    if (!used || store.previewing) return;
+    const next = fitGrooves(p, used);
+    if (next === p) return;
+    await ensureShapes(next.parts);
+    // 待つ間に内容が変わっていれば、その変更の計算が終わったときにもう一度呼ばれる
+    if (this.p === p && !store.previewing) store.settle(next);
   }
   alignGrooves(): void {
     const base = this.grooveDecks('under')[0];

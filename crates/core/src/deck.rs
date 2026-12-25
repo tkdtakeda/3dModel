@@ -30,6 +30,15 @@ pub struct Layer {
     pub groove: f64,
     #[serde(default)]
     pub groove_depth: f64,
+    /// 溝を切る材（奥から、または左から）。本数と合わなければ、すべてに切る。
+    #[serde(default)]
+    pub groove_at: Vec<bool>,
+    /// バンドが通る材だけに切る。`groove_at` は画面側がバンドの位置から決める。
+    #[serde(default = "yes")]
+    pub groove_auto: bool,
+}
+fn yes() -> bool {
+    true
 }
 impl Layer {
     fn sizes(&self) -> Vec<f64> {
@@ -145,7 +154,10 @@ impl Deck {
                     let cut = |r: f64| if bias { (full - r).max(0.) } else { 0. };
                     let top = self.place == "top";
                     let groove = if level == if top { self.layers.len() - 1 } else { 0 } { l.groove } else { 0. };
-                    ("board", vec![("length", full * 2.), ("width", w), ("height", l.height), ("cutFront", cut(plus)), ("cutBack", cut(minus)), ("groove", groove), ("grooveDepth", l.groove_depth.max(0.1)), ("grooveSide", top as u8 as f64)])
+                    let cut_here = l.groove_at.len() != sizes.len() || l.groove_at[i];
+                    // 自動のときは、切らない材にも幅を残し、バンドが後から使えるようにする
+                    let (groove, deep) = if cut_here { (groove, l.groove_depth.max(0.1)) } else if l.groove_auto { (groove, 0.) } else { (0., 0.) };
+                    ("board", vec![("length", full * 2.), ("width", w), ("height", l.height), ("cutFront", cut(plus)), ("cutBack", cut(minus)), ("groove", groove), ("grooveDepth", deep), ("grooveSide", top as u8 as f64)])
                 };
                 let given = vals.into_iter().map(|(k, v)| (k.to_string(), (v * 1000.).round() / 1000.)).collect();
                 let (_, params) = shapes::resolve(kind, &given, &vec![]).map_err(|_| UserError::at(&format!("{}:width", l.id), format!("「{}」の端の材が短くなりすぎます。落とす角を小さくしてください", l.name)))?;
@@ -186,7 +198,7 @@ pub struct DeckPreset {
 }
 
 fn layer(id: &str, name: &str, dir: &str, count: u32, width: f64, height: f64) -> Layer {
-    Layer { id: id.into(), name: name.into(), dir: dir.into(), count, width, height, section: "box".into(), top: 40., span: 0., widths: vec![], groove: 0., groove_depth: 10. }
+    Layer { id: id.into(), name: name.into(), dir: dir.into(), count, width, height, section: "box".into(), top: 40., span: 0., widths: vec![], groove: 0., groove_depth: 10., groove_at: vec![], groove_auto: true }
 }
 
 pub fn presets() -> Vec<DeckPreset> {

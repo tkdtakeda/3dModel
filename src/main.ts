@@ -128,6 +128,8 @@ async function start(root: HTMLElement): Promise<void> {
   inspector(c, inspectorHost);
   root.replaceChildren(top.el, h('main', {}, rail, drawer, h('div', { class: 'center' }, view, trace.el, drawing.el)));
   refresh();
+  store.on('project', () => void actions.refitGrooves());
+  finishes.onResult(() => void actions.refitGrooves());
 
   keys(c, trace);
   addEventListener('paste', (e) => {

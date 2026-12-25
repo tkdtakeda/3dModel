@@ -804,7 +804,7 @@ const tests = {
     // 溝：上蓋だけ付けて、幅をつまみ、深さを数字で変える
     await flow('tie', 'バンドを掛ける');
     await page.waitForSelector('.result .row.material');
-    await page.click('[data-groove=top] .toggle label');
+    await page.click('[data-groove=top] .groove-head .toggle label');
     await page.waitForSelector('[data-key=top-groove]:visible');
     await a.field('top-grooveDepth', 12);
     await page.locator('[data-key=top-groove-bar] input').fill('42');
@@ -814,6 +814,25 @@ const tests = {
     assert.ok(s.parts.some((p) => p.group === lid.id && p.params.groove === 42 && p.params.grooveSide === 1));
     assert.equal(await page.locator('.result .note').count(), 0);
     if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/groove.png` });
+    // 溝は、バンドが通る材だけに付く。押せば 1 本ずつ変えられる
+    const cuts = async (side) => (await a.state()).parts.filter((p) => p.params.groove > 0 && p.params.grooveSide === side).map((p) => p.params.grooveDepth > 0);
+    const pressed = () => page.locator('[data-groove=top] .groove-bar').evaluateAll((v) => v.map((b) => b.getAttribute('aria-pressed') === 'true'));
+    assert.deepEqual([await cuts(0), await cuts(1)], [[false, true, true, false], [false, true, true, false]]);
+    assert.deepEqual(await pressed(), [false, true, true, false]);
+    await page.locator('[data-groove=top] .groove-bar').nth(0).click();
+    await a.settle();
+    assert.deepEqual(await cuts(1), [true, true, true], '決めた材だけが溝を持つ');
+    assert.deepEqual([await pressed(), (await a.state()).decks[1].layers[0].grooveAuto], [[true, true, true, false], false]);
+    await page.click('[data-groove=top] .toggle:has-text("バンドが通る所だけ") label');
+    await a.settle();
+    assert.deepEqual(await cuts(1), [false, true, true, false], '自動に戻る');
+    // バンドを 1 本に減らすと、溝も 1 本になる
+    await a.field('count', 1);
+    await a.settle();
+    assert.equal((await cuts(0)).filter((v) => v).length, 1);
+    await a.field('count', 2);
+    await a.settle();
+    assert.deepEqual(await cuts(1), [false, true, true, false]);
     // 深すぎれば理由を出し、3D はそのまま
     await a.field('top-grooveDepth', 500);
     await page.waitForSelector('[data-groove=top] .note.error:visible');
@@ -821,7 +840,7 @@ const tests = {
     await a.settle();
     assert.equal(await page.locator('[data-groove=top] .note.error:visible').count(), 0);
     // 1 回の「元に戻す」で、溝の切り替えも戻せる
-    await page.click('[data-groove=under] .toggle label');
+    await page.click('[data-groove=under] .groove-head .toggle label');
     await a.settle();
     assert.equal((await a.state()).decks[0].layers.at(-1).groove, 0);
     await page.keyboard.press('Escape');

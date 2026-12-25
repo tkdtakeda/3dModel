@@ -237,7 +237,7 @@ interface FinishArg { parts: Part[]; wraps: Wrap[]; finish: Finish }
 
 /** バンドとビニール。相手が動くと、最新の状態だけを計算して追いかける。 */
 export class FinishLayer {
-  private readonly items = new Map<string, { run: (a: FinishArg) => void; group: THREE.Group; key: unknown[] }>();
+  private readonly items = new Map<string, { run: (a: FinishArg) => void; group: THREE.Group; key: unknown[]; busy: boolean }>();
   private readonly states = new Map<string, FinishState>();
   private readonly watchers = new Set<() => void>();
   constructor(private readonly stage: Stage, private readonly store: Store) {
@@ -247,6 +247,12 @@ export class FinishLayer {
   state(id: string): FinishState | undefined { return this.states.get(id); }
   onResult(fn: () => void): void { this.watchers.add(fn); }
 
+  /** バンドが溝を通っている材。計算の途中なら null。 */
+  usedGrooves(): Set<string> | null {
+    if ([...this.items.values()].some((i) => i.busy)) return null;
+    return new Set([...this.states.values()].flatMap((s) => s.result?.used ?? []));
+  }
+
   private sync(): void {
     const { parts, wraps, finishes } = this.store.project;
     const shown = parts.filter((p) => !p.hidden);
@@ -255,6 +261,7 @@ export class FinishLayer {
       const key = [f, ...shown, ...wraps];
       if (key.length === item.key.length && key.every((k, i) => k === item.key[i])) continue;
       item.key = key;
+      item.busy = true;
       item.run({ parts: shown, wraps, finish: f });
     }
     for (const [id, item] of this.items) if (!finishes.some((f) => f.id === id)) {
@@ -272,9 +279,9 @@ export class FinishLayer {
   private make(id: string) {
     const group = new THREE.Group();
     this.stage.scene.add(group);
-    const done = (s: FinishState): void => { this.states.set(id, s); this.look(); this.watchers.forEach((f) => f()); };
+    const done = (s: FinishState): void => { this.states.set(id, s); item.busy = false; this.look(); this.watchers.forEach((f) => f()); };
     const item = {
-      group, key: [] as unknown[],
+      group, key: [] as unknown[], busy: false,
       run: latestOnly((a: FinishArg) => backend.core<FinishResult>('finish', a), (result, { finish }) => {
         if (!this.items.has(id)) return;
         this.clear(group);

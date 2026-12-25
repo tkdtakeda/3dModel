@@ -65,7 +65,7 @@ export interface DeckLayer {
   section: 'box' | 'wedge'; top: number; span: number;
   /** 1 本ずつの幅（空なら width でそろえる） */
   widths: number[];
-  groove: number; grooveDepth: number;
+  groove: number; grooveDepth: number; grooveAt: boolean[]; grooveAuto: boolean;
 }
 /** 手作りの台・蓋。組み立ての計算は Rust（deck.rs）が行う。 */
 export interface Deck {
@@ -83,7 +83,7 @@ export interface Finish {
 export type LabelFace = 'front' | 'right' | 'back' | 'left' | 'top';
 export interface FinishResult {
   decals: { positions: number[]; uvs: number[]; indices: number[] }[];
-  mesh: MeshData; pieces: { size: string; count: number }[]; notes: string[]; warnings: string[]; room: number; places: number[]; grooves: number; fix: '' | 'lid' | 'align' }
+  mesh: MeshData; pieces: { size: string; count: number }[]; notes: string[]; warnings: string[]; room: number; places: number[]; grooves: number; used: string[]; fix: '' | 'lid' | 'align' }
 /** 人が直した手順。text が空なら割り出した文、members が空なら人が足した手順。 */
 export interface Step { id: string; members: string[]; text: string; note: string; sample: boolean }
 /** 画面と手順書に出す手順 */
@@ -118,7 +118,7 @@ export interface Page { width: number; height: number; items: DrawItem[] }
 export interface Drawing { pages: Page[]; warnings: string[] }
 export interface DrawingOptions { paper: 'A4' | 'A3'; style: 'drawing' | 'picture' | 'steps'; materials: boolean; showWrap: boolean; hiddenLines: boolean; reveal: boolean; date: string }
 
-export const FILE_VERSION = 6;
+export const FILE_VERSION = 7;
 export const emptyProject = (): Project => ({
   version: FILE_VERSION, name: '無題', meta: { author: '', drawingNo: '', note: '' }, parts: [], wraps: [], measures: [], extras: [], quantity: 1, steps: [], decks: [], finishes: [],
 });

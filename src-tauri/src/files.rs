@@ -231,7 +231,7 @@ mod tests {
         let p = parse(&p.to_string()).unwrap();
         let marked: Vec<_> = p["parts"].as_array().unwrap().iter().filter(|q| !q["material"].is_null()).map(|q| q["name"].as_str().unwrap()).collect();
         assert_eq!(marked, ["パレット", "まくら木", "まくら木", "まくら木", "まくら木"]);
-        assert_eq!((p["quantity"].as_u64(), p["version"].as_u64()), (Some(1), Some(6)));
+        assert_eq!((p["quantity"].as_u64(), p["version"].as_u64()), (Some(1), Some(7)));
     }
 
     #[test]

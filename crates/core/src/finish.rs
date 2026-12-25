@@ -95,6 +95,8 @@ pub struct Finished {
     pub places: Vec<f64>,
     /// バンドを通せる溝の数
     pub grooves: usize,
+    /// バンドが溝を通る材
+    pub used: Vec<String>,
     /// 張れない所を直す方法："lid"（台と同じ大きさの蓋を当てる）
     /// "align"（上蓋の桟を枕木の位置にそろえる）
     pub fix: &'static str,
@@ -225,18 +227,23 @@ fn strand(meshes: &[Mesh], lo: f64, hi: f64, at: f64, width: f64) -> (Vec<DVec2>
     (path, air.then_some(Fault::Air))
 }
 
+/// バンドと同じ向きに走る、溝を切れる材
+struct Slot<'a> { id: &'a str, at: f64, width: f64, side: f64 }
+fn slots<'a>(parts: &[&'a Part], axis: Axis) -> Vec<Slot<'a>> {
+    parts.iter().filter(|p| p.kind == "board").filter_map(|p| {
+        let get = |k: &str| p.params.get(k).copied().unwrap_or(0.);
+        let along = p.quat() * DVec3::X;
+        let runs = (p.quat() * DVec3::Y).y >= 0.999 && along.dot(axis.dir()).abs() <= 1e-3 && along.y.abs() <= 1e-3;
+        (get("groove") > 0. && runs).then(|| Slot { id: &p.id, at: axis.to_local(DVec3::from_array(p.pos)).z, width: get("groove"), side: get("grooveSide") })
+    }).collect()
+}
+
 /// `axis` に直角に回すバンドが通る溝の位置。`side` は 0：枕木の下の面、1：上蓋の上の面。
 /// 狭くて通せない溝の数も返す。
 fn holes(f: &Finish, parts: &[&Part], axis: Axis, side: f64) -> (Vec<f64>, usize) {
     let (mut out, mut narrow) = (vec![], 0);
-    for p in parts.iter().filter(|p| p.kind == "board") {
-        let width = p.params.get("groove").copied().unwrap_or(0.);
-        let along = p.quat() * DVec3::X;
-        if p.params.get("grooveSide").copied().unwrap_or(0.) != side { continue }
-        // バンドと同じ向きに走っているものだけ
-        if width <= 0. || (p.quat() * DVec3::Y).y < 0.999 || along.dot(axis.dir()).abs() > 1e-3 || along.y.abs() > 1e-3 { continue }
-        if width < f.width { narrow += 1; continue }
-        out.push(axis.to_local(DVec3::from_array(p.pos)).z);
+    for s in slots(parts, axis).iter().filter(|s| s.side == side) {
+        if s.width < f.width { narrow += 1 } else { out.push(s.at) }
     }
     out.sort_by(f64::total_cmp);
     out.dedup_by(|a, b| (*a - *b).abs() < 1.);
@@ -332,6 +339,9 @@ fn over(f: &Finish, parts: &[&Part], axis: Axis, b: &mut Bands, done: &mut Finis
         return Ok(());
     }
     (done.room, done.places) = (hi - lo, spots.iter().map(|v| v - lo).collect());
+    // 位置を人が決めたときも、溝の中に収まっていれば、その溝を使っている
+    let inside = |s: &Slot| spots.iter().any(|t| (t - s.at).abs() <= (s.width - f.width) / 2. + 0.5);
+    done.used.extend(slots(parts, axis).iter().filter(|s| s.width >= f.width && inside(s)).map(|s| s.id.to_string()));
     for at in spots {
         let (path, _) = test(at);
         if path.len() > 2 { b.add(path, |v| axis.to_world(DVec3::new(v.x, v.y, v.z + at))) }
@@ -664,6 +674,11 @@ mod tests {
         let with = |v: Vec<Part>| [parts.clone(), v].concat();
         let d = make(&with(lid(0.)), &[], &f).unwrap();
         assert!(d.warnings.is_empty() && d.fix.is_empty(), "{:?}", d.warnings);
+        assert_eq!(d.used.len(), 4, "上下 2 本ずつ：{:?}", d.used);
+        // 使わない材の溝をやめても、バンドは同じ所を通る
+        let cut: Vec<Part> = with(lid(0.)).into_iter().map(|mut p| { if p.kind == "board" && !d.used.contains(&p.id) { p.params.insert("grooveDepth".into(), 0.); } p }).collect();
+        let e = make(&cut, &[], &f).unwrap();
+        assert_eq!((length(&e, 0), &e.used, &e.places), (length(&d, 0), &d.used, &d.places));
         // 枕木の溝の底（10）から、桟の溝の底（760 − 8 = 752）まで
         assert_eq!(length(&d, 0), (1100. + 742.) * 2. + 100.);
         let d = make(&with(lid(900.)), &[], &f).unwrap();

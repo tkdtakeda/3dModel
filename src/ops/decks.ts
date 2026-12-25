@@ -34,6 +34,28 @@ export function putSet(p: Project, parts: Part[], deck: Deck | null, target: Rea
 
 /** 溝を付ける段：台はいちばん下、蓋はいちばん上 */
 export const grooveLayer = (d: Deck): DeckLayer => (d.place === 'top' ? d.layers[0] : d.layers.at(-1)!);
+/** 段の材ごとに、溝を切るかどうか */
+export const grooveFlags = (l: DeckLayer): boolean[] => Array.from({ length: l.count }, (_, i) => l.groove > 0 && (l.grooveAt.length !== l.count || l.grooveAt[i]));
+/**
+ * 自動の段は、バンドが通る材だけに溝を切る。まだどの材にも通っていなければ、溝の形が見えるように全部に切る。
+ * 溝は外形を変えないので、組み直さずに材の寸法だけを書き換える。変わりがなければ同じものを返す。
+ */
+export function fitGrooves(p: Project, used: ReadonlySet<string>): Project {
+  let { parts } = p;
+  const decks = p.decks.map((d) => {
+    const l = grooveLayer(d);
+    if (!l.grooveAuto || !l.groove || l.section !== 'box') return d;
+    const mine = parts.filter((q) => q.group === d.id && (q.params.groove ?? 0) > 0);
+    // 1 本ずつ消した台は、段の並びと対応が取れないので触らない
+    if (mine.length !== l.count) return d;
+    const hit = mine.map((q) => used.has(q.id)), at = hit.some((v) => v) ? hit : hit.map(() => true);
+    if (at.every((v, i) => v === mine[i].params.grooveDepth > 0)) return d;
+    const depth = new Map(mine.map((q, i) => [q.id, at[i] ? Math.max(0.1, l.grooveDepth) : 0]));
+    parts = parts.map((q) => (depth.has(q.id) ? { ...q, params: { ...q.params, grooveDepth: depth.get(q.id)! } } : q));
+    return { ...d, layers: d.layers.map((x) => (x === l ? { ...x, grooveAt: at } : x)) };
+  });
+  return parts === p.parts ? p : { ...p, parts, decks };
+}
 /** 上蓋の桟を、台の枕木と同じ並びにする（溝が上下でそろい、バンドがまっすぐ通る） */
 export function alignLid(lid: Deck, base: Deck): Deck {
   const [bar, leg] = [grooveLayer(lid), grooveLayer(base)];
@@ -86,7 +108,7 @@ export function rebuildDeck(p: Project, deck: Deck, parts: Part[]): Project {
 }
 
 export const newLayer = (d: Deck): DeckLayer => ({
-  id: newId(), name: '材', dir: d.layers[0]?.dir === 'x' ? 'z' : 'x', count: 3, width: 90, height: 45, section: 'box', top: 40, span: 0, widths: [], groove: 0, grooveDepth: 10,
+  id: newId(), name: '材', dir: d.layers[0]?.dir === 'x' ? 'z' : 'x', count: 3, width: 90, height: 45, section: 'box', top: 40, span: 0, widths: [], groove: 0, grooveDepth: 10, grooveAt: [], grooveAuto: true,
 });
 
 /** 登録したまとまりから、新しい部品一式を作る */
